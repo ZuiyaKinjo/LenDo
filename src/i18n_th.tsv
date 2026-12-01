@@ -1,0 +1,430 @@
+# English<TAB>Thai. Lines starting with # are ignored. Missing lines stay English.
+Inquiry	สอบถาม
+Queued	รอคิว
+In progress	กำลังทำ
+Client review	ลูกค้าตรวจ
+Delivered	ส่งงานแล้ว
+Animation	แอนิเมชัน
+Teaser	ทีเซอร์
+Lyric video	ลิริกวิดีโอ
+Thumbnail	ภาพปก
+Other	อื่น ๆ
+No client	ไม่มีลูกค้า
+today	วันนี้
+tomorrow	พรุ่งนี้
+yesterday	เมื่อวาน
+{} days late	เลยกำหนด {} วัน
+in {} days	อีก {} วัน
+just now	เมื่อสักครู่
+Overview	ภาพรวม
+Queue	คิวงาน
+Calendar	ปฏิทิน
+To do	สิ่งที่ต้องทำ
+Storyboard	สตอรีบอร์ด
+Design	ออกแบบ
+Idea board	บอร์ดไอเดีย
+Clients	ลูกค้า
+Earnings	รายได้
+Library	คลังลิงก์
+Settings	ตั้งค่า
+Workspace	พื้นที่ทำงาน
+Create	สร้างสรรค์
+Business	ธุรกิจ
+Stop timer	หยุดจับเวลา
+No timer running	ไม่ได้จับเวลา
+Start one from a project in Queue	เริ่มจับเวลาได้จากโปรเจกต์ในคิวงาน
+Dismiss	ปิด
+Previous month	เดือนก่อน
+Next month	เดือนถัดไป
+Mo	จ
+Tu	อ
+We	พ
+Th	พฤ
+Fr	ศ
+Sa	ส
+Su	อา
+No date	ไม่มีวันที่
+Today	วันนี้
+Clear	ล้าง
+No project	ไม่มีโปรเจกต์
+Deadlines, tasks and events	เดดไลน์ งาน และนัดหมาย
+Mon	จันทร์
+Tue	อังคาร
+Wed	พุธ
+Thu	พฤหัส
+Fri	ศุกร์
+Sat	เสาร์
+Sun	อาทิตย์
+{} more	อีก {} รายการ
+Nothing on this day	วันนี้ไม่มีอะไร
+Deadline	เดดไลน์
+All day	ทั้งวัน
+Task	งาน
+Add event	เพิ่มนัดหมาย
+Title	ชื่อ
+Collab call, premiere, stream	คอลคุยงาน, พรีเมียร์, ไลฟ์
+Time	เวลา
+Color	สี
+Add to {}	เพิ่มใน {}
+{} clients	ลูกค้า {} ราย
+New client	ลูกค้าใหม่
+Search	ค้นหา
+Indie	อิสระ
+Agency or Indie	สังกัด หรือ อิสระ
+Projects	โปรเจกต์
+Paid	ได้รับแล้ว
+Outstanding	ค้างจ่าย
+Contact	ช่องทางติดต่อ
+Open	เปิด
+Email	อีเมล
+Rates and terms	เรตราคาและเงื่อนไข
+What you charge this client, deposit, revision count	ราคาที่คิดกับลูกค้านี้ มัดจำ จำนวนครั้งที่แก้ได้
+Notes	โน้ต
+Model details, preferred style, lore, things to avoid	รายละเอียดโมเดล สไตล์ที่ชอบ เนื้อเรื่อง สิ่งที่ควรเลี่ยง
+New project	โปรเจกต์ใหม่
+No projects with this client yet	ยังไม่มีโปรเจกต์กับลูกค้านี้
+Delete client	ลบลูกค้า
+Delete this client? Their projects stay.	ลบลูกค้านี้? โปรเจกต์จะยังอยู่
+Delete	ลบ
+Keep	เก็บไว้
+Subtitle	คำบรรยาย
+Concept pitch	เสนอคอนเซ็ปต์
+Mood board	มู้ดบอร์ด
+References	รีเฟอเรนซ์
+Delivery sheet	ใบส่งงาน
+Delivery	การส่งงาน
+Rate card	เรตราคา
+Rates	เรตราคา
+Format	ฟอร์แมต
+Length	ความยาว
+Revisions	แก้ไขได้
+Files	ไฟล์
+Final MV, thumbnail, lyric SRT	MV ไฟล์จริง, ภาพปก, ซับเนื้อเพลง SRT
+PV / teaser	PV / ทีเซอร์
+Rush (under 2 weeks)	งานด่วน (ไม่ถึง 2 สัปดาห์)
+Untitled design	งานออกแบบไม่มีชื่อ
+{} slides	{} สไลด์
+Blank	ว่างเปล่า
+Designs	งานออกแบบ
+copy	(สำเนา)
+No decks yet	ยังไม่มีงานออกแบบ
+Pitch a concept, collect references, or send a delivery sheet	เสนอคอนเซ็ปต์ รวมรีเฟอเรนซ์ หรือทำใบส่งงาน
+New deck	งานออกแบบใหม่
+Untitled deck	งานออกแบบไม่มีชื่อ
+All designs	งานออกแบบทั้งหมด
+No deck	ไม่มีงานออกแบบ
+New	สร้างใหม่
+Present	นำเสนอ
+Move up	เลื่อนขึ้น
+Move down	เลื่อนลง
+Add slide	เพิ่มสไลด์
+Heading and three frames	หัวข้อและสามกรอบ
+Frame {}	กรอบ {}
+Text	ข้อความ
+Rectangle	สี่เหลี่ยม
+Ellipse	วงรี
+Line	เส้น
+Image	รูปภาพ
+Deselect	ยกเลิกการเลือก
+Position and size	ตำแหน่งและขนาด
+Type here	พิมพ์ที่นี่
+Size	ขนาด
+Medium weight	ตัวหนาขึ้น
+Left	ซ้าย
+Center	กลาง
+Right	ขวา
+Fill	สีพื้น
+Border	เส้นขอบ
+Corner radius	ความโค้งมุม
+Thickness	ความหนา
+Images keep their shape when resized. Hold Shift to stretch.	รูปจะคงสัดส่วนเมื่อย่อขยาย กด Shift ค้างเพื่อยืด
+Replace image	เปลี่ยนรูป
+Images	รูปภาพ
+Arrange	จัดเรียง
+Forward	ขึ้นหน้า
+Back	ลงหลัง
+Duplicate	ทำสำเนา
+Deck	งานออกแบบ
+Project	โปรเจกต์
+Slide {}	สไลด์ {}
+Background	พื้นหลัง
+Speaker notes	โน้ตผู้พูด
+What to say on this slide	สิ่งที่จะพูดในสไลด์นี้
+Duplicate slide	ทำสำเนาสไลด์
+Delete slide	ลบสไลด์
+Double-click text to edit it on the slide. Arrows nudge, Shift+arrows move further, Ctrl+D duplicates. Drop images from Explorer onto the page.	ดับเบิลคลิกข้อความเพื่อแก้บนสไลด์ ลูกศรขยับทีละนิด Shift+ลูกศรขยับไกลขึ้น Ctrl+D ทำสำเนา ลากรูปจาก Explorer มาวางได้เลย
+Delete deck	ลบงานออกแบบ
+Delete for good?	ลบถาวร?
+{} / {}  ·  Esc to exit	{} / {}  ·  Esc เพื่อออก
+Paid projects by the month they were paid	โปรเจกต์ที่ได้รับเงินแล้ว แยกตามเดือนที่ได้รับ
+Next year	ปีถัดไป
+Previous year	ปีก่อน
+Paid this year	รับแล้วปีนี้
+{}{} vs {}	{}{} เทียบกับ {}
+{} {} not paid yet	ยังไม่ได้รับ {} {}
+Average project	เฉลี่ยต่อโปรเจกต์
+Effective hourly	รายได้ต่อชั่วโมงจริง
+{} tracked on paid work	จับเวลางานที่ได้เงินแล้ว {}
+Paid by month	รายได้รายเดือน
+By client	แยกตามลูกค้า
+No paid projects this year	ปีนี้ยังไม่มีโปรเจกต์ที่ได้รับเงิน
+Waiting for payment	รอรับเงิน
+Everyone has paid	ทุกคนจ่ายครบแล้ว
+{} · due {}	{} · กำหนด {}
+{} files	{} ไฟล์
+Start something new	เริ่มงานใหม่
+Your files	ไฟล์ของคุณ
+Recent	ล่าสุด
+Name	ชื่อ
+Nothing here yet. Pick a starting point above.	ยังไม่มีไฟล์ เลือกจุดเริ่มต้นด้านบนได้เลย
+No files match	ไม่พบไฟล์ที่ตรงกัน
+Edited {}	แก้ไขเมื่อ {}
+Link to project	ผูกกับโปรเจกต์
+Click again to delete	คลิกอีกครั้งเพื่อลบ
+Studio overview	ภาพรวมสตูดิโอ
+Active projects	โปรเจกต์ที่กำลังทำ
+Open tasks	งานค้าง
+across {} {}	จาก {} {}
+project	โปรเจกต์
+projects	โปรเจกต์
+Paid this month	รับแล้วเดือนนี้
+Production timeline	ไทม์ไลน์งาน
+Show delivered	แสดงงานที่ส่งแล้ว
+Next deadlines	เดดไลน์ถัดไป
+Nothing scheduled. New work shows up here once it is in the queue.	ยังไม่มีงาน งานใหม่จะขึ้นที่นี่เมื่ออยู่ในคิว
+Tasks for today	งานวันนี้
+All tasks	งานทั้งหมด
+Nothing due today.	วันนี้ไม่มีงานครบกำหนด
+No projects in this window	ไม่มีโปรเจกต์ในช่วงนี้
+{} due in the next 7 days	{} งานครบกำหนดใน 7 วัน
+{} past deadline	{} งานเลยเดดไลน์
+{} due today or earlier	{} งานครบกำหนดวันนี้หรือก่อนหน้า
+5 weeks around today	5 สัปดาห์รอบวันนี้
+No idea boards yet	ยังไม่มีบอร์ดไอเดีย
+Dump references, lyrics thoughts and shot ideas on an open canvas	โยนรีเฟอเรนซ์ ความคิดเรื่องเนื้อเพลง และไอเดียช็อตลงบนผืนผ้าใบ
+New board	บอร์ดใหม่
+Untitled board	บอร์ดไม่มีชื่อ
+Brainstorm	ระดมไอเดีย
+Story	เรื่องราว
+Visuals	ภาพ
+Music and timing	เพลงและจังหวะ
+Shot ideas	ไอเดียช็อต
+Shot {}	ช็อต {}
+Color and light	สีและแสง
+Character and pose	ตัวละครและท่าทาง
+Drop reference images here	ลากรูปรีเฟอเรนซ์มาวางที่นี่
+{} items	{} ชิ้น
+Idea boards	บอร์ดไอเดีย
+Section	ส่วน
+Bring to front	นำมาด้านหน้า
+Remove arrows	ลบลูกศร
+All boards	บอร์ดทั้งหมด
+Delete board	ลบบอร์ด
+Select and pan (V)	เลือกและเลื่อน (V)
+Sticky note (S)	โน้ตแปะ (S)
+Text (T)	ข้อความ (T)
+Rectangle (R)	สี่เหลี่ยม (R)
+Ellipse (O)	วงรี (O)
+Section (F)	ส่วน (F)
+Arrow: click two items (L)	ลูกศร: คลิกสองชิ้น (L)
+Zoom out	ซูมออก
+Zoom in	ซูมเข้า
+Fit everything	พอดีทั้งหมด
+Now click the item the arrow points to	คลิกชิ้นที่ลูกศรชี้ไป
+Click the item the arrow starts from	คลิกชิ้นที่ลูกศรเริ่มต้น
+{} saved	บันทึกไว้ {} รายการ
+Add link	เพิ่มลิงก์
+New link	ลิงก์ใหม่
+Reference	รีเฟอเรนซ์
+Add file	เพิ่มไฟล์
+Assets	แอสเซ็ต
+All	ทั้งหมด
+Link or file path	ลิงก์หรือที่อยู่ไฟล์
+Choose file	เลือกไฟล์
+Tag	แท็ก
+Note	โน้ต
+License, credit line, where it was used	ไลเซนส์ เครดิต ใช้ในงานไหน
+Done	เสร็จ
+Edit	แก้ไข
+Nothing here yet	ยังไม่มีอะไร
+Save font sites, SFX packs, model sheets and tutorials you keep coming back to	เก็บเว็บฟอนต์ แพ็กเสียงเอฟเฟกต์ ชีตโมเดล และบทเรียนที่ใช้บ่อย
+{} active · {} inquiries	กำลังทำ {} · สอบถาม {}
+Add	เพิ่ม
+paid	รับแล้ว
+Close	ปิด
+Time tracked	เวลาที่จับไว้
+Stop	หยุด
+Start timer	เริ่มจับเวลา
+{} per hour so far	ตอนนี้ได้ {} ต่อชั่วโมง
+Stage	สถานะ
+Client	ลูกค้า
+Type	ประเภท
+Start	เริ่ม
+Progress	ความคืบหน้า
+Payment	การชำระเงิน
+Paid on	ได้รับเมื่อ
+Song	เพลง
+Song title	ชื่อเพลง
+Length (seconds)	ความยาว (วินาที)
+Revisions used	แก้ไปแล้ว
+Project folder	โฟลเดอร์โปรเจกต์
+Choose folder	เลือกโฟลเดอร์
+Open in Explorer	เปิดใน Explorer
+Brief, references, feedback from the client	บรีฟ รีเฟอเรนซ์ ฟีดแบ็กจากลูกค้า
+Linked work	งานที่ผูกไว้
+Design deck	งานออกแบบ
+Delete project	ลบโปรเจกต์
+Preferences and data	การตั้งค่าและข้อมูล
+General	ทั่วไป
+Your name	ชื่อของคุณ
+Shown on exported shot lists	แสดงในช็อตลิสต์ที่ส่งออก
+Currency symbol	สัญลักษณ์สกุลเงิน
+Default storyboard frame rate	เฟรมเรตเริ่มต้นของสตอรีบอร์ด
+Language	ภาษา
+Animations	แอนิเมชัน
+On	เปิด
+Off	ปิด
+Week starts on	วันแรกของสัปดาห์
+Monday	วันจันทร์
+Sunday	วันอาทิตย์
+Data	ข้อมูล
+Everything is saved automatically a moment after you change it, and when you close LenDo.	ทุกอย่างบันทึกอัตโนมัติหลังแก้ไขไม่กี่วินาที และตอนปิด LenDo
+Data file	ไฟล์ข้อมูล
+Imported images	รูปที่นำเข้า
+Backups	ไฟล์สำรอง
+Open data folder	เปิดโฟลเดอร์ข้อมูล
+Back up now	สำรองตอนนี้
+Restore backup	กู้คืนจากไฟล์สำรอง
+LenDo data	ข้อมูล LenDo
+Backup restored. The previous data was kept in the backups folder.	กู้คืนแล้ว ข้อมูลเดิมเก็บไว้ในโฟลเดอร์สำรอง
+That file is not LenDo data	ไฟล์นี้ไม่ใช่ข้อมูล LenDo
+Start over	เริ่มใหม่ทั้งหมด
+Clears all projects, clients, boards and tasks. A backup is written first.	ลบโปรเจกต์ ลูกค้า บอร์ด และงานทั้งหมด จะสำรองไฟล์ไว้ก่อน
+Clear all data	ล้างข้อมูลทั้งหมด
+This empties LenDo.	LenDo จะว่างเปล่า
+Clear everything	ล้างทั้งหมด
+All data cleared	ล้างข้อมูลแล้ว
+Cancel	ยกเลิก
+Shortcuts — Storyboard: Space play, arrows step a frame, Delete removes, Ctrl+D duplicates. Idea board: V S T R O F L pick tools, Ctrl+wheel zooms. Design: double-click text to edit, arrows nudge.	คีย์ลัด — สตอรีบอร์ด: Space เล่น ลูกศรเลื่อนทีละเฟรม Delete ลบ Ctrl+D ทำสำเนา · บอร์ดไอเดีย: V S T R O F L เลือกเครื่องมือ Ctrl+ล้อเมาส์ซูม · ออกแบบ: ดับเบิลคลิกข้อความเพื่อแก้ ลูกศรขยับ
+Full MV	MV เต็มเพลง
+Stream opening	โอเพนนิ่งไลฟ์
+New storyboard	สตอรีบอร์ดใหม่
+{} shots	{} ช็อต
+Storyboards	สตอรีบอร์ด
+All storyboards	สตอรีบอร์ดทั้งหมด
+Export shot list	ส่งออกช็อตลิสต์
+No shot at the playhead	ไม่มีช็อตที่ตำแหน่งนี้
+Back to start (Home)	กลับไปต้น (Home)
+Pause (Space)	หยุด (Space)
+Play (Space)	เล่น (Space)
+Shot {} of {}	ช็อต {} จาก {}
+Bar {} · beat {}	ห้อง {} · จังหวะ {}
+Loop	วนซ้ำ
+Shot description	รายละเอียดช็อต
+Duration	ความยาว
+Track	แทร็ก
+Camera	กล้อง
+Not set	ยังไม่กำหนด
+Replace	เปลี่ยน
+Add image	เพิ่มรูป
+Remove	เอาออก
+Action, timing, FX, what the client asked for	แอ็กชัน จังหวะ เอฟเฟกต์ สิ่งที่ลูกค้าขอ
+Delete key	ปุ่ม Delete
+First downbeat (seconds)	จังหวะแรก (วินาที)
+Set to playhead	ใช้ตำแหน่งปัจจุบัน
+Starts at	เริ่มที่
+Mute	ปิดเสียง
+Remove song	เอาเพลงออก
+Tracks	แทร็ก
+Remove track	ลบแทร็ก
+Add track	เพิ่มแทร็ก
+Track {}	แทร็ก {}
+Space plays, arrows step one frame, Delete removes the selected clip. Double-click an empty track to add a clip. Drop images from Explorer to add shots at the playhead.	Space เล่น ลูกศรเลื่อนทีละเฟรม Delete ลบคลิปที่เลือก ดับเบิลคลิกแทร็กว่างเพื่อเพิ่มคลิป ลากรูปจาก Explorer มาวางเพื่อเพิ่มช็อตตรงตำแหน่งปัจจุบัน
+Delete storyboard	ลบสตอรีบอร์ด
+Add shots	เพิ่มช็อต
+Pick images, they are laid end to end	เลือกรูป ระบบจะเรียงต่อกันให้
+Replace song	เปลี่ยนเพลง
+Add song	เพิ่มเพลง
+MP3, WAV, FLAC, OGG or M4A. You can also drop a file here	MP3, WAV, FLAC, OGG หรือ M4A ลากไฟล์มาวางก็ได้
+Snap	แม่เหล็ก
+Snap to beats, clip edges and the playhead	ดูดเข้าจังหวะ ขอบคลิป และตำแหน่งปัจจุบัน
+Audio	ไฟล์เสียง
+Lyric line	ท่อนเนื้อเพลง
+Could not read this audio file	อ่านไฟล์เสียงนี้ไม่ได้
+Reading waveform	กำลังอ่านเวฟฟอร์ม
+New shot	ช็อตใหม่
+Markdown	Markdown
+{} open · {} done this week	ค้าง {} · สัปดาห์นี้เสร็จ {}
+Done at bottom	งานเสร็จไว้ล่าง
+Done on top	งานเสร็จไว้บน
+Add a task, press Enter	เพิ่มงาน แล้วกด Enter
+No priority	ไม่มีความสำคัญ
+Low	ต่ำ
+Medium	กลาง
+High	สูง
+Show fewer	แสดงน้อยลง
+Show all	แสดงทั้งหมด
+None	ไม่มี
+done {}	เสร็จ {}
+Nothing due today	วันนี้ไม่มีงานครบกำหนด
+All clear	ไม่มีงานค้าง
+Type above and press Enter to add a task	พิมพ์ด้านบนแล้วกด Enter เพื่อเพิ่มงาน
+Double-click a task to edit its text, due date and priority	ดับเบิลคลิกที่งานเพื่อแก้ข้อความ วันที่ และความสำคัญ
+Overdue	เลยกำหนด
+Next 7 days	7 วันข้างหน้า
+Later	ภายหลัง
+Completed	เสร็จแล้ว
+Static	นิ่ง
+{} active	กำลังทำ {}
+{} file	{} ไฟล์
+All projects	ทุกโปรเจกต์
+Made by Zuiya Kinjo	สร้างโดย Zuiya Kinjo
+Version {} is ready	เวอร์ชัน {} พร้อมแล้ว
+Update now, your data stays as it is	อัปเดตได้เลย ข้อมูลของคุณจะอยู่ครบ
+Downloading {}	กำลังดาวน์โหลด {}
+Installing the update	กำลังติดตั้งอัปเดต
+LenDo will open again in a moment	LenDo จะเปิดขึ้นมาใหม่ในไม่กี่วินาที
+Update	อัปเดต
+Could not start the installer. It was saved in your Temp folder.	เปิดตัวติดตั้งไม่ได้ ไฟล์อยู่ในโฟลเดอร์ Temp
+Change profile picture	เปลี่ยนรูปโปรไฟล์
+Choose a picture	เลือกรูป
+Paste from clipboard	วางจากคลิปบอร์ด
+Remove picture	ลบรูป
+Show the inspector	แสดงแผงตั้งค่า
+Hide the inspector	ซ่อนแผงตั้งค่า
+Show slides	แสดงสไลด์
+Hide slides	ซ่อนสไลด์
+Price	ราคา
+Main currency	สกุลเงินหลัก
+Used to add up projects priced in different currencies	ใช้รวมยอดโปรเจกต์ที่ตั้งราคาคนละสกุลเงิน
+Updates	อัปเดต
+You have version {}	เวอร์ชันปัจจุบัน {}
+Check for updates	ตรวจหาอัปเดต
+Checking GitHub	กำลังตรวจสอบ GitHub
+You are on the latest version	เป็นเวอร์ชันล่าสุดแล้ว
+Version {} is ready. Use the Update button in the sidebar.	เวอร์ชัน {} พร้อมแล้ว กดปุ่มอัปเดตที่แถบด้านซ้าย
+Check for updates when LenDo opens	ตรวจหาอัปเดตทุกครั้งที่เปิด LenDo
+About	เกี่ยวกับ
+LenDo is a workspace for MV and PV editors: queue, storyboards, designs, ideas, clients and money in one place.	LenDo คือพื้นที่ทำงานสำหรับคนตัด MV และ PV รวมคิวงาน สตอรีบอร์ด งานออกแบบ ไอเดีย ลูกค้า และรายได้ไว้ในที่เดียว
+Shots	ช็อต
+Frame rate. Drag, type a number, or pick one from the list	เฟรมเรต ลาก พิมพ์ตัวเลข หรือเลือกจากรายการ
+Pasted image	รูปที่วาง
+Layer	เลเยอร์
+Starts in the file at	เริ่มจากไฟล์ที่
+Volume	ระดับเสียง
+Replace audio	เปลี่ยนไฟล์เสียง
+Full length	ความยาวเต็ม
+Stretch the clip to the whole file	ยืดคลิปให้ยาวเท่าไฟล์
+Shot layer	เลเยอร์ช็อต
+Text layer	เลเยอร์ข้อความ
+Audio layer	เลเยอร์เสียง
+Layers	เลเยอร์
+Add layer	เพิ่มเลเยอร์
+Remove layer	ลบเลเยอร์
+Space plays, arrows step a frame, Delete removes the clip. Ctrl or Alt + wheel zooms the timeline, the wheel scrolls it. Ctrl+C and Ctrl+V copy clips, or paste images and text from other apps. Drop images or audio from Explorer to add them at the playhead.	Space เล่น ลูกศรเลื่อนทีละเฟรม Delete ลบคลิป Ctrl หรือ Alt + ล้อเมาส์ซูมไทม์ไลน์ ล้อเมาส์อย่างเดียวเลื่อนซ้ายขวา Ctrl+C และ Ctrl+V คัดลอกคลิป หรือวางรูปและข้อความจากแอปอื่น ลากรูปหรือไฟล์เสียงจาก Explorer มาวางได้
+Add audio	เพิ่มเสียง
+MP3, WAV, FLAC, OGG or M4A. Each file becomes a clip you can move, trim and layer	MP3, WAV, FLAC, OGG หรือ M4A แต่ละไฟล์เป็นคลิปที่ย้าย ตัด และซ้อนได้
+Add text	เพิ่มข้อความ
+Adds a text clip at the playhead on the selected text layer	เพิ่มคลิปข้อความตรงตำแหน่งปัจจุบันในเลเยอร์ที่เลือก
+Zoom. Ctrl or Alt + mouse wheel over the timeline	ซูม หรือกด Ctrl / Alt แล้วหมุนล้อเมาส์บนไทม์ไลน์
+Hide	ซ่อน

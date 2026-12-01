@@ -1,0 +1,520 @@
+#![windows_subsystem = "windows"]
+
+mod anim;
+mod audio;
+mod clip;
+mod data;
+mod i18n;
+mod media;
+mod pages;
+mod theme;
+mod updater;
+mod widgets;
+
+use data::{Db, fmt_clock, now_ts};
+use eframe::egui::{self, Align2, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
+use egui_phosphor::regular as ph;
+use media::Media;
+use std::time::{Duration, Instant};
+use theme::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Home,
+    Queue,
+    Calendar,
+    Todo,
+    Storyboard,
+    Design,
+    Idea,
+    Clients,
+    Earnings,
+    Library,
+    Settings,
+}
+
+impl Page {
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Home => ph::HOUSE,
+            Page::Queue => ph::KANBAN,
+            Page::Calendar => ph::CALENDAR_BLANK,
+            Page::Todo => ph::LIST_CHECKS,
+            Page::Storyboard => ph::FILM_STRIP,
+            Page::Design => ph::PRESENTATION,
+            Page::Idea => ph::LIGHTBULB,
+            Page::Clients => ph::USERS,
+            Page::Earnings => ph::WALLET,
+            Page::Library => ph::BOOKS,
+            Page::Settings => ph::GEAR,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Page::Home => crate::i18n::tr("Overview"),
+            Page::Queue => crate::i18n::tr("Queue"),
+            Page::Calendar => crate::i18n::tr("Calendar"),
+            Page::Todo => crate::i18n::tr("To do"),
+            Page::Storyboard => crate::i18n::tr("Storyboard"),
+            Page::Design => crate::i18n::tr("Design"),
+            Page::Idea => crate::i18n::tr("Idea board"),
+            Page::Clients => crate::i18n::tr("Clients"),
+            Page::Earnings => crate::i18n::tr("Earnings"),
+            Page::Library => crate::i18n::tr("Library"),
+            Page::Settings => crate::i18n::tr("Settings"),
+        }
+    }
+}
+
+/// Lets a page ask to jump somewhere else.
+#[derive(Default)]
+pub struct Nav {
+    pub goto: Option<Page>,
+    pub open_project: Option<u64>,
+    pub open_storyboard: Option<u64>,
+    pub open_deck: Option<u64>,
+    pub open_board: Option<u64>,
+    pub open_client: Option<u64>,
+}
+
+struct App {
+    db: Db,
+    media: Media,
+    page: Page,
+    home: pages::home::State,
+    queue: pages::queue::State,
+    story: pages::storyboard::State,
+    design: pages::design::State,
+    idea: pages::idea::State,
+    todo: pages::todo::State,
+    clients: pages::clients::State,
+    cal: pages::calendar::State,
+    earn: pages::earnings::State,
+    lib: pages::library::State,
+    settings: pages::settings::State,
+    last_json: String,
+    last_check: Instant,
+    error: Option<String>,
+    doc_hashes: std::collections::HashMap<u64, u64>,
+    last_page: Option<Page>,
+    /// `--lang th` shows a language without saving it
+    lang_override: Option<String>,
+    updater: updater::Updater,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install(&cc.egui_ctx);
+        let (db, error) = Db::load();
+        let last_json = if error.is_none() && data::data_file().exists() { db.to_json() } else { String::new() };
+        let mut app = Self {
+            db,
+            media: Media::default(),
+            page: Page::Home,
+            home: Default::default(),
+            queue: Default::default(),
+            story: Default::default(),
+            design: Default::default(),
+            idea: Default::default(),
+            todo: Default::default(),
+            clients: Default::default(),
+            cal: Default::default(),
+            earn: Default::default(),
+            lib: Default::default(),
+            settings: Default::default(),
+            last_json,
+            last_check: Instant::now(),
+            error,
+            doc_hashes: Default::default(),
+            last_page: None,
+            lang_override: None,
+            updater: updater::Updater::default(),
+        };
+        app.touch_docs();
+        // `lendo --page queue` opens straight on a page
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(name) = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)) {
+            let all = [
+                Page::Home,
+                Page::Queue,
+                Page::Calendar,
+                Page::Todo,
+                Page::Storyboard,
+                Page::Design,
+                Page::Idea,
+                Page::Clients,
+                Page::Earnings,
+                Page::Library,
+                Page::Settings,
+            ];
+            if let Some(p) = all.iter().find(|p| format!("{:?}", p).eq_ignore_ascii_case(name)) {
+                app.page = *p;
+            }
+        }
+        // `--open` opens the most recent storyboard, deck or board on that page
+        if args.iter().any(|a| a == "--open") {
+            if let Some(s) = app.db.storyboards.iter().max_by_key(|s| s.updated) {
+                app.story.open(s.id);
+            }
+            if let Some(d) = app.db.decks.iter().max_by_key(|d| d.updated) {
+                app.design.open(d.id);
+            }
+            if let Some(b) = app.db.boards.iter().max_by_key(|b| b.updated) {
+                app.idea.open(b.id);
+            }
+        }
+        app.lang_override = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
+        if app.db.settings.check_updates {
+            app.updater.check(&cc.egui_ctx);
+        }
+        app.save(true);
+        app
+    }
+
+    fn save(&mut self, force: bool) {
+        if !force && self.last_check.elapsed() < Duration::from_millis(1500) {
+            return;
+        }
+        self.last_check = Instant::now();
+        self.touch_docs();
+        let json = self.db.to_json();
+        if json != self.last_json {
+            match Db::write(&json) {
+                Ok(()) => {
+                    self.last_json = json;
+                }
+                Err(e) => self.error = Some(format!("Could not save: {e}")),
+            }
+        }
+    }
+
+    /// Stamp storyboards, decks and boards whose content changed, for the gallery's "Edited" line.
+    fn touch_docs(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let now = data::now_ts();
+        let mut seen = std::collections::HashMap::new();
+        let old = &self.doc_hashes;
+        macro_rules! scan {
+            ($list:expr) => {
+                for d in $list.iter_mut() {
+                    let u = d.updated;
+                    d.updated = 0;
+                    let j = serde_json::to_string(&*d).unwrap_or_default();
+                    d.updated = u;
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    j.hash(&mut h);
+                    let h = h.finish();
+                    if old.get(&d.id).is_some_and(|o| *o != h) {
+                        d.updated = now;
+                    }
+                    seen.insert(d.id, h);
+                }
+            };
+        }
+        scan!(self.db.storyboards);
+        scan!(self.db.decks);
+        scan!(self.db.boards);
+        self.doc_hashes = seen;
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(20.0);
+        // wordmark with a flat playhead mark
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            ui.painter().rect_filled(r, cr(6), TEXT);
+            let x = r.center().x;
+            ui.painter().line_segment([egui::pos2(x, r.top() + 9.0), egui::pos2(x, r.bottom() - 5.0)], Stroke::new(2.0, BG_DEEP));
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x - 4.0, r.top() + 5.0), egui::pos2(x + 4.0, r.top() + 5.0), egui::pos2(x, r.top() + 10.0)],
+                ACCENT,
+                Stroke::NONE,
+            ));
+            ui.add_space(2.0);
+            ui.label(RichText::new(crate::i18n::tr("LenDo")).font(fm(17.0)).color(TEXT));
+        });
+        ui.add_space(24.0);
+
+        // the active row's surface slides to wherever the active row is
+        let ind_id = egui::Id::new("nav-active");
+        if let Some(target) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(ind_id)) {
+            let y = anim::value(ui.ctx(), ind_id.with("y"), target.top(), anim::MED);
+            let r = egui::Rect::from_min_size(egui::pos2(target.left(), y), target.size());
+            ui.painter().rect_filled(r, cr(8), RAISED);
+            ui.painter().line_segment(
+                [egui::pos2(r.left() + 8.0, r.top() + 0.5), egui::pos2(r.right() - 8.0, r.top() + 0.5)],
+                Stroke::new(1.0, Color32Ext::white_a(18)),
+            );
+        }
+
+        let groups: [(&str, &[Page]); 3] = [
+            (crate::i18n::tr("Workspace"), &[Page::Home, Page::Queue, Page::Calendar, Page::Todo]),
+            (crate::i18n::tr("Create"), &[Page::Storyboard, Page::Design, Page::Idea]),
+            (crate::i18n::tr("Business"), &[Page::Clients, Page::Earnings, Page::Library]),
+        ];
+        for (gi, (title, pages)) in groups.iter().enumerate() {
+            if gi > 0 {
+                ui.add_space(20.0);
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.label(RichText::new(i18n::tr(title)).font(f(12.0)).color(MUTED));
+            });
+            ui.add_space(4.0);
+            for p in pages.iter() {
+                self.nav_row(ui, *p);
+            }
+        }
+
+        // bottom: timer and settings
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.label(RichText::new(format!("{} · v{}", i18n::tr("Made by Zuiya Kinjo"), updater::VERSION)).font(f(11.0)).color(MUTED));
+            });
+            ui.add_space(8.0);
+            self.nav_row(ui, Page::Settings);
+            ui.add_space(8.0);
+            self.timer_box(ui);
+            self.update_box(ui);
+        });
+    }
+
+    /// Shown above the timer when a newer version is on GitHub.
+    fn update_box(&mut self, ui: &mut egui::Ui) {
+        let state = self.updater.state();
+        let (title, sub, progress) = match &state {
+            updater::State::Available { version, .. } => (i18n::fmt(i18n::tr("Version {} is ready"), &[version]), i18n::tr("Update now, your data stays as it is").to_string(), None),
+            updater::State::Downloading { version, progress } => (i18n::fmt(i18n::tr("Downloading {}"), &[version]), format!("{:.0}%", progress * 100.0), Some(*progress)),
+            updater::State::Ready(_) => (i18n::tr("Installing the update").to_string(), i18n::tr("LenDo will open again in a moment").to_string(), Some(1.0)),
+            _ => return,
+        };
+        ui.add_space(8.0);
+        let w = ui.available_width() - 24.0;
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            egui::Frame::NONE.fill(CARD).stroke(Stroke::new(1.0, dim(ACCENT, 0.5))).corner_radius(cr(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(w - 24.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(ph::ARROW_CIRCLE_UP).font(f(16.0)).color(ACCENT));
+                        ui.label(RichText::new(title).font(fm(13.0)).color(TEXT));
+                    });
+                    ui.label(RichText::new(sub).font(f(12.0)).color(TEXT2));
+                    match progress {
+                        Some(p) => progress_bar(ui, w - 24.0, p, ACCENT),
+                        None => {
+                            ui.add_space(4.0);
+                            if primary_button(ui, ph::DOWNLOAD_SIMPLE, i18n::tr("Update")).clicked() {
+                                self.updater.download(ui.ctx());
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn nav_row(&mut self, ui: &mut egui::Ui, p: Page) {
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+        let r = egui::Rect::from_min_max(egui::pos2(rect.left() + 12.0, rect.top()), egui::pos2(rect.right() - 12.0, rect.bottom()));
+        let on = self.page == p;
+        if on {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("nav-active"), r));
+        }
+        let hover = anim::flag(ui.ctx(), resp.id, resp.hovered() && !on, anim::FAST);
+        if hover > 0.01 {
+            ui.painter().rect_filled(r, cr(8), dim(CARD, hover));
+        }
+        ui.painter().text(egui::pos2(r.left() + 12.0 + 8.0, r.center().y), Align2::CENTER_CENTER, p.icon(), f(17.0), if on { TEXT } else { MUTED });
+        ui.painter().text(egui::pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, i18n::tr(p.label()), f(14.0), if on { TEXT } else { TEXT2 });
+        // small counts on the right, quiet mono
+        let count = match p {
+            Page::Queue => self.db.projects.iter().filter(|x| x.status.active()).count(),
+            Page::Todo => self.db.todos.iter().filter(|t| !t.done).count(),
+            _ => 0,
+        };
+        if count > 0 {
+            ui.painter().text(egui::pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, count.to_string(), mono(12.0), MUTED);
+        }
+        if resp.clicked() {
+            self.page = p;
+        }
+        ui.add_space(2.0);
+    }
+
+    fn timer_box(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width() - 24.0;
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            egui::Frame::NONE.fill(CARD).stroke(Stroke::new(1.0, HAIR)).corner_radius(cr(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(w - 24.0);
+                ui.vertical(|ui| match self.db.timer {
+                    Some((pid, start)) => {
+                        let title = self.db.project_title(Some(pid));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(fmt_clock(now_ts() - start)).font(mono(18.0)).color(TEXT));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if icon_button(ui, ph::STOP, i18n::tr("Stop timer")).clicked() {
+                                    self.db.stop_timer();
+                                }
+                            });
+                        });
+                        ui.label(RichText::new(title).font(f(12.0)).color(TEXT2));
+                        ui.ctx().request_repaint_after(Duration::from_millis(500));
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(ph::TIMER).font(f(16.0)).color(MUTED));
+                            ui.label(RichText::new(i18n::tr("No timer running")).font(f(13.0)).color(MUTED));
+                        });
+                        ui.label(RichText::new(i18n::tr("Start one from a project in Queue")).font(f(12.0)).color(MUTED));
+                    }
+                });
+            });
+        });
+    }
+
+    fn apply_nav(&mut self, nav: Nav) {
+        if let Some(p) = nav.goto {
+            self.page = p;
+        }
+        if let Some(id) = nav.open_project {
+            self.page = Page::Queue;
+            self.queue.selected = Some(id);
+        }
+        if let Some(id) = nav.open_storyboard {
+            self.page = Page::Storyboard;
+            self.story.open(id);
+        }
+        if let Some(id) = nav.open_deck {
+            self.page = Page::Design;
+            self.design.open(id);
+        }
+        if let Some(id) = nav.open_board {
+            self.page = Page::Idea;
+            self.idea.open(id);
+        }
+        if let Some(id) = nav.open_client {
+            self.page = Page::Clients;
+            self.clients.selected = Some(id);
+        }
+    }
+}
+
+/// tiny helper for translucent white
+struct Color32Ext;
+impl Color32Ext {
+    fn white_a(a: u8) -> egui::Color32 {
+        egui::Color32::from_white_alpha(a)
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        i18n::set_lang(self.lang_override.as_deref().unwrap_or(&self.db.settings.language));
+        anim::set_motion(self.db.settings.motion);
+        if self.page != Page::Storyboard {
+            self.story.pause();
+        }
+        if self.last_page != Some(self.page) {
+            self.last_page = Some(self.page);
+            anim::bump_visit(ctx);
+        }
+        let presenting = self.page == Page::Design && self.design.presenting();
+
+        if !presenting {
+            egui::SidePanel::left("nav")
+                .exact_width(248.0)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(BG_DEEP).stroke(Stroke::new(1.0, HAIR)))
+                .show(ctx, |ui| self.sidebar(ui));
+        }
+
+        if let Some(err) = self.error.clone() {
+            egui::TopBottomPanel::top("error").frame(egui::Frame::NONE.fill(dim(NEG, 0.18)).inner_margin(Margin::symmetric(24, 8))).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(err).color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, ph::X, crate::i18n::tr("Dismiss")).clicked() {
+                            self.error = None;
+                        }
+                    });
+                });
+            });
+        }
+
+        let mut nav = Nav::default();
+        let full_bleed = matches!(self.page, Page::Idea | Page::Storyboard | Page::Design);
+        let margin = if full_bleed { Margin::same(0) } else { Margin::symmetric(32, 28) };
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(margin)).show(ctx, |ui| {
+            // each page fades and rises in
+            let t = anim::since(ctx, egui::Id::new("page-enter"), self.page as u64, 0.0, anim::MED + 0.04);
+            if t < 1.0 {
+                ui.multiply_opacity(t);
+                if !full_bleed {
+                    ui.add_space((1.0 - t) * 10.0);
+                }
+            }
+            let db = &mut self.db;
+            let media = &mut self.media;
+            match self.page {
+                Page::Home => pages::home::show(ui, &mut self.home, db, &mut nav),
+                Page::Queue => pages::queue::show(ui, &mut self.queue, db, &mut nav),
+                Page::Calendar => pages::calendar::show(ui, &mut self.cal, db, &mut nav),
+                Page::Todo => pages::todo::show(ui, &mut self.todo, db, &mut nav),
+                Page::Storyboard => pages::storyboard::show(ui, &mut self.story, db, media, &mut nav),
+                Page::Design => pages::design::show(ui, &mut self.design, db, media, &mut nav),
+                Page::Idea => pages::idea::show(ui, &mut self.idea, db, media, &mut nav),
+                Page::Clients => pages::clients::show(ui, &mut self.clients, db, media, &mut nav),
+                Page::Earnings => pages::earnings::show(ui, &mut self.earn, db, &mut nav),
+                Page::Library => pages::library::show(ui, &mut self.lib, db, &mut nav),
+                Page::Settings => pages::settings::show(ui, &mut self.settings, db, &self.updater, &mut nav),
+            }
+        });
+        self.apply_nav(nav);
+
+        // the outline of the focused widget, for keyboard users
+        let _ = StrokeKind::Inside;
+
+        // a downloaded update: save, start the installer, close
+        if let updater::State::Ready(path) = self.updater.state() {
+            self.save(true);
+            self.story.pause();
+            if updater::Updater::launch_installer(&path) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.error = Some(i18n::tr("Could not start the installer. It was saved in your Temp folder.").to_string());
+            }
+            self.updater = updater::Updater::default();
+        }
+
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        self.save(closing);
+        // check again soon so edits land on disk without waiting for input
+        ctx.request_repaint_after(Duration::from_secs(2));
+    }
+}
+
+fn main() -> eframe::Result {
+    let icon = {
+        let img = image::load_from_memory(include_bytes!("../assets/lendo.png")).map(|i| i.thumbnail(128, 128).to_rgba8());
+        match img {
+            Ok(i) => egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() },
+            Err(_) => egui::IconData::default(),
+        }
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(crate::i18n::tr("LenDo"))
+            .with_inner_size([1480.0, 920.0])
+            .with_min_inner_size([1100.0, 700.0])
+            .with_icon(icon),
+        persist_window: true,
+        ..Default::default()
+    };
+    eframe::run_native(crate::i18n::tr("LenDo"), options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}

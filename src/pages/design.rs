@@ -1,0 +1,1055 @@
+//! Design: slide decks for pitches, mood boards and delivery sheets.
+//! Slides are 1920 x 1080 and hold text, shapes, lines and images.
+
+use crate::Nav;
+use crate::data::{Db, Deck, ElKind, Element, HAlign, Slide};
+use crate::i18n::{fmt, tr};
+use crate::pages::gallery::{self, Action, Card, Gallery, Template, back_button};
+use crate::media::{Media, fit_rect};
+use crate::theme::*;
+use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui_phosphor::regular as ph;
+
+const SW: f32 = 1920.0;
+const SH: f32 = 1080.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Handle {
+    Move,
+    Corner(u8),
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    el: u64,
+    handle: Handle,
+    start: Pos2,
+    orig: [f32; 4],
+}
+
+#[derive(Default)]
+pub struct State {
+    gallery: Gallery,
+    current: Option<u64>,
+    slide: usize,
+    selected: Option<u64>,
+    drag: Option<Drag>,
+    editing: Option<u64>,
+    present: Option<usize>,
+    copied: Option<Element>,
+    hide_strip: bool,
+    hide_inspector: bool,
+    confirm_delete: bool,
+}
+
+impl State {
+    pub fn open(&mut self, id: u64) {
+        self.current = Some(id);
+        self.slide = 0;
+        self.selected = None;
+        self.editing = None;
+    }
+    pub fn presenting(&self) -> bool {
+        self.present.is_some()
+    }
+}
+
+pub fn c32(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+fn arr(c: Color32) -> [u8; 4] {
+    c.to_srgba_unmultiplied()
+}
+
+fn title_slide(db: &mut Db, title: &str, sub: &str) -> Slide {
+    let id = db.id();
+    let a = db.id();
+    let b = db.id();
+    let c = db.id();
+    Slide {
+        id,
+        bg: [20, 20, 22],
+        notes: String::new(),
+        elements: vec![
+            Element { id: c, kind: ElKind::Rect, x: 120.0, y: 400.0, w: 12.0, h: 200.0, fill: [255, 122, 69, 255], ..Default::default() },
+            Element { id: a, kind: ElKind::Text, x: 168.0, y: 400.0, w: 1500.0, h: 130.0, text: title.into(), size: 110.0, bold: true, ..Default::default() },
+            Element { id: b, kind: ElKind::Text, x: 168.0, y: 540.0, w: 1500.0, h: 70.0, text: sub.into(), size: 44.0, fill: [161, 161, 166, 255], ..Default::default() },
+        ],
+    }
+}
+
+pub fn new_deck(db: &mut Db, name: &str, project: Option<u64>) -> u64 {
+    let id = db.id();
+    let sub = db.project(project).map(|p| format!("{} · {}", p.kind.label(), db.client_name(p.client_id))).unwrap_or_else(|| crate::i18n::tr("Subtitle").into());
+    let title = name.split(" — ").next().unwrap_or(name).to_string();
+    let s = title_slide(db, &title, &sub);
+    db.decks.push(Deck { id, name: name.into(), project_id: project, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts() });
+    id
+}
+
+fn template_deck(db: &mut Db, key: &str) -> u64 {
+    let id = match key {
+        "pitch" => new_deck(db, tr("Concept pitch"), None),
+        "mood" | "delivery" | "rates" => {
+            let id = db.id();
+            let (name, heading) = match key {
+                "mood" => (tr("Mood board"), tr("References")),
+                "delivery" => (tr("Delivery sheet"), tr("Delivery")),
+                _ => (tr("Rate card"), tr("Rates")),
+            };
+            let sid = db.id();
+            let mut s = Slide { id: sid, bg: [20, 20, 22], ..Default::default() };
+            let hid = db.id();
+            s.elements.push(Element { id: hid, kind: ElKind::Text, x: 120.0, y: 96.0, w: 1680.0, h: 100.0, text: heading.into(), size: 72.0, bold: true, ..Default::default() });
+            if key == "mood" {
+                for k in 0..3 {
+                    let id = db.id();
+                    let x = 120.0 + k as f32 * 568.0;
+                    s.elements.push(Element { id, kind: ElKind::Rect, x, y: 260.0, w: 528.0, h: 680.0, fill: [35, 35, 37, 255], radius: 24.0, ..Default::default() });
+                }
+            } else {
+                let rows: &[(&'static str, &'static str)] = if key == "delivery" {
+                    &[(crate::i18n::tr("Format"), crate::i18n::tr("MP4 · H.264 · 1920 x 1080 · 30 fps")), (crate::i18n::tr("Length"), "3:30"), (crate::i18n::tr("Revisions"), "2 included"), (crate::i18n::tr("Files"), crate::i18n::tr("Final MV, thumbnail, lyric SRT"))]
+                } else {
+                    &[(crate::i18n::tr("Full MV"), "from $900"), (crate::i18n::tr("PV / teaser"), "from $450"), (crate::i18n::tr("Lyric video"), "from $500"), (crate::i18n::tr("Rush (under 2 weeks)"), "+30%")]
+                };
+                for (k, (a, b)) in rows.iter().enumerate() {
+                    let y = 280.0 + k as f32 * 150.0;
+                    let (i1, i2, i3) = (db.id(), db.id(), db.id());
+                    s.elements.push(Element { id: i1, kind: ElKind::Text, x: 120.0, y, w: 700.0, h: 70.0, text: tr(*a).into(), size: 48.0, fill: [161, 161, 166, 255], ..Default::default() });
+                    s.elements.push(Element { id: i2, kind: ElKind::Text, x: 840.0, y, w: 960.0, h: 70.0, text: (*b).into(), size: 48.0, ..Default::default() });
+                    s.elements.push(Element { id: i3, kind: ElKind::Line, x: 120.0, y: y + 104.0, w: 1680.0, h: 2.0, fill: [60, 60, 64, 255], ..Default::default() });
+                }
+            }
+            db.decks.push(Deck { id, name: name.into(), project_id: None, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts() });
+            id
+        }
+        _ => {
+            let id = db.id();
+            let sid = db.id();
+            db.decks.push(Deck { id, name: tr("Untitled design").into(), project_id: None, slides: vec![Slide { id: sid, ..Default::default() }], created: crate::data::now_ts(), updated: crate::data::now_ts() });
+            id
+        }
+    };
+    id
+}
+
+fn gallery_view(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media) {
+    let cards: Vec<Card> = db
+        .decks
+        .iter()
+        .map(|d| Card { id: d.id, title: d.name.clone(), project: d.project_id, updated: d.updated, meta: fmt(tr("{} slides"), &[&d.slides.len()]) })
+        .collect();
+    let templates = [
+        Template { key: "blank", label: crate::i18n::tr("Blank"), icon: ph::PLUS, color: TEXT2 },
+        Template { key: "pitch", label: crate::i18n::tr("Concept pitch"), icon: ph::PRESENTATION, color: ACCENT },
+        Template { key: "mood", label: crate::i18n::tr("Mood board"), icon: ph::IMAGE, color: CLIP[4] },
+        Template { key: "delivery", label: crate::i18n::tr("Delivery sheet"), icon: ph::FILE_ARROW_DOWN, color: CLIP[3] },
+        Template { key: "rates", label: crate::i18n::tr("Rate card"), icon: ph::CURRENCY_DOLLAR, color: CLIP[2] },
+    ];
+    let actions = {
+        let decks = &db.decks;
+        gallery::show(ui, &mut st.gallery, db, crate::i18n::tr("Design"), ph::PRESENTATION, crate::i18n::tr("Designs"), &templates, &cards, |ui, r, id| {
+            if let Some(d) = decks.iter().find(|d| d.id == id) {
+                if let Some(s) = d.slides.first() {
+                    let w = r.width().min(r.height() * 16.0 / 9.0);
+                    let sr = Rect::from_center_size(r.center(), vec2(w, w * 9.0 / 16.0));
+                    paint_slide(ui, sr, s, media, None);
+                }
+            }
+        })
+    };
+    for a in actions {
+        match a {
+            Action::Open(id) => st.open(id),
+            Action::New(k) => {
+                let id = template_deck(db, k);
+                st.open(id);
+            }
+            Action::Rename(id, n) => {
+                if let Some(d) = db.decks.iter_mut().find(|d| d.id == id) {
+                    d.name = n;
+                }
+            }
+            Action::Link(id, p) => {
+                if let Some(d) = db.decks.iter_mut().find(|d| d.id == id) {
+                    d.project_id = p;
+                }
+            }
+            Action::Duplicate(id) => {
+                if let Some(mut d) = db.decks.iter().find(|d| d.id == id).cloned() {
+                    d.id = db.id();
+                    d.name = format!("{} {}", d.name, tr("copy"));
+                    for s in d.slides.iter_mut() {
+                        s.id = db.id();
+                        for e in s.elements.iter_mut() {
+                            e.id = db.id();
+                        }
+                    }
+                    d.created = crate::data::now_ts();
+                    d.updated = d.created;
+                    db.decks.push(d);
+                }
+            }
+            Action::Delete(id) => db.decks.retain(|d| d.id != id),
+        }
+    }
+}
+
+fn deck_idx(st: &State, db: &Db) -> Option<usize> {
+    st.current.and_then(|id| db.decks.iter().position(|d| d.id == id))
+}
+
+pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &mut Nav) {
+    if st.current.is_some_and(|id| !db.decks.iter().any(|d| d.id == id)) {
+        st.current = None;
+    }
+    if st.current.is_none() && st.present.is_none() {
+        gallery_view(ui, st, db, media);
+        return;
+    }
+    if let Some(i) = st.present {
+        present(ui, st, db, media, i);
+        return;
+    }
+    let full = ui.available_rect_before_wrap();
+    let top = Rect::from_min_size(full.min, vec2(full.width(), 72.0));
+    let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(top.shrink2(vec2(24.0, 16.0))));
+    top_bar(&mut tui, st, db);
+
+    let Some(di) = deck_idx(st, db) else {
+        let mut e = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(full.left(), top.bottom() + 80.0), full.max)));
+        e.vertical_centered(|ui| {
+            ui.label(RichText::new(crate::i18n::tr("No decks yet")).font(f(22.0)));
+            ui.label(label2(crate::i18n::tr("Pitch a concept, collect references, or send a delivery sheet")));
+            ui.add_space(16.0);
+            if primary_button(ui, ph::PLUS, crate::i18n::tr("New deck")).clicked() {
+                let id = new_deck(db, crate::i18n::tr("Untitled deck"), None);
+                st.open(id);
+            }
+        });
+        ui.allocate_rect(full, Sense::hover());
+        return;
+    };
+    if db.decks[di].slides.is_empty() {
+        let id = db.id();
+        db.decks[di].slides.push(Slide { id, ..Default::default() });
+    }
+    st.slide = st.slide.min(db.decks[di].slides.len() - 1);
+
+    // dropped images
+    let dropped: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+    for p in dropped {
+        if let Some(name) = media.import(&p) {
+            add_image(st, db, di, media, ui.ctx(), name);
+        }
+    }
+
+    // copy and paste: LenDo items, or images and text from other apps
+    if crate::clip::copy_requested(ui.ctx()) && st.editing.is_none() {
+        if let Some(e) = st.selected.and_then(|id| db.decks[di].slides[st.slide].elements.iter().find(|e| e.id == id)).cloned() {
+            crate::clip::mark_copied(if e.kind == ElKind::Text { Some(e.text.as_str()) } else { None });
+            st.copied = Some(e);
+        }
+    }
+    if st.editing.is_none() && crate::clip::paste_requested(ui.ctx()) {
+        match crate::clip::read() {
+            Some(crate::clip::Pasted::Internal) => {
+                if let Some(e) = st.copied.clone() {
+                    let id = db.id();
+                    db.decks[di].slides[st.slide].elements.push(Element { id, x: e.x + 40.0, y: e.y + 40.0, ..e });
+                    st.selected = Some(id);
+                }
+            }
+            Some(crate::clip::Pasted::Image(name)) => add_image(st, db, di, media, ui.ctx(), name),
+            Some(crate::clip::Pasted::Text(t)) => {
+                let id = db.id();
+                let lines = t.lines().count().max(1) as f32;
+                db.decks[di].slides[st.slide].elements.push(Element { id, kind: ElKind::Text, x: 160.0, y: 160.0, w: 1200.0, h: 80.0 * lines, text: t, size: 56.0, ..Default::default() });
+                st.selected = Some(id);
+            }
+            None => {}
+        }
+    }
+
+    // the slide list and the inspector fold away for a bigger canvas
+    let strip_k = crate::anim::value(ui.ctx(), egui::Id::new("deck-strip"), if st.hide_strip { 0.0 } else { 1.0 }, crate::anim::MED);
+    let insp_k = crate::anim::value(ui.ctx(), egui::Id::new("deck-insp"), if st.hide_inspector { 0.0 } else { 1.0 }, crate::anim::MED);
+    let strip_w = 208.0 * strip_k;
+    let insp_w = 300.0;
+    let body = Rect::from_min_max(pos2(full.left(), top.bottom()), full.max);
+    let strip = Rect::from_min_max(body.min, pos2(body.left() + strip_w, body.bottom()));
+    // the inspector slides out to the right
+    let insp_shift = (insp_w + 24.0) * (1.0 - insp_k);
+    let insp = Rect::from_min_max(pos2(body.right() - insp_w - 24.0 + insp_shift, body.top()), pos2(body.right() - 24.0 + insp_shift, body.bottom() - 24.0));
+    let canvas_left = strip.right() + 16.0 + 8.0 * (1.0 - strip_k);
+    let canvas_right = (body.right() - (insp_w + 48.0) * insp_k).min(body.right() - 24.0);
+    let canvas_area = Rect::from_min_max(pos2(canvas_left, body.top()), pos2(canvas_right, body.bottom() - 24.0));
+
+    if strip_k > 0.02 {
+        let full_strip = Rect::from_min_size(pos2(strip.right() - 208.0, strip.top()), vec2(208.0, strip.height()));
+        let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(full_strip));
+        sui.set_clip_rect(strip.intersect(ui.clip_rect()));
+        sui.multiply_opacity(strip_k);
+        slide_strip(&mut sui, st, db, di, media);
+    }
+
+    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(canvas_area));
+    canvas(&mut cui, st, db, di, media);
+
+    if insp_k > 0.02 {
+        let mut iui = ui.new_child(egui::UiBuilder::new().max_rect(insp));
+        iui.set_clip_rect(Rect::from_min_max(insp.min, pos2(body.right(), insp.bottom())).intersect(ui.clip_rect()));
+        iui.multiply_opacity(insp_k);
+        inspector(&mut iui, st, db, di, media);
+    }
+
+    ui.allocate_rect(full, Sense::hover());
+}
+
+fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db) {
+    ui.horizontal_centered(|ui| {
+        if back_button(ui, crate::i18n::tr("All designs")) {
+            st.current = None;
+            st.selected = None;
+            st.editing = None;
+            return;
+        }
+        ui.add_space(8.0);
+        let name = deck_idx(st, db).map(|i| db.decks[i].name.clone()).unwrap_or(crate::i18n::tr("No deck").into());
+        egui::ComboBox::from_id_salt("deck-pick").width(280.0).selected_text(RichText::new(name).font(fm(15.0))).show_ui(ui, |ui| {
+            for d in &db.decks {
+                if ui.selectable_label(st.current == Some(d.id), &d.name).clicked() {
+                    st.current = Some(d.id);
+                    st.slide = 0;
+                    st.selected = None;
+                }
+            }
+        });
+        if ghost_button(ui, ph::PLUS, crate::i18n::tr("New")).clicked() {
+            let id = new_deck(db, crate::i18n::tr("Untitled deck"), None);
+            st.open(id);
+        }
+        if deck_idx(st, db).is_some() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let present = primary_button(ui, ph::PLAY, crate::i18n::tr("Present"));
+                ui.add_space(8.0);
+                let insp_tip = if st.hide_inspector { crate::i18n::tr("Show the inspector") } else { crate::i18n::tr("Hide the inspector") };
+                if toggle_icon(ui, ph::SIDEBAR_SIMPLE, !st.hide_inspector, insp_tip, true).clicked() {
+                    st.hide_inspector = !st.hide_inspector;
+                }
+                let strip_tip = if st.hide_strip { crate::i18n::tr("Show slides") } else { crate::i18n::tr("Hide slides") };
+                if toggle_icon(ui, ph::SIDEBAR_SIMPLE, !st.hide_strip, strip_tip, false).clicked() {
+                    st.hide_strip = !st.hide_strip;
+                }
+                if present.clicked() {
+                    st.present = Some(st.slide);
+                    st.selected = None;
+                    st.editing = None;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                }
+            });
+        }
+    });
+}
+
+/// Panel toggle: a sidebar glyph, mirrored for the right side, lit while the panel is open.
+fn toggle_icon(ui: &mut Ui, icon: &str, on: bool, tip: &str, mirror: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+    let resp = resp.on_hover_text(tip);
+    let bg = if on { RAISED } else if resp.hovered() { CARD } else { Color32::TRANSPARENT };
+    ui.painter().rect_filled(r, cr(8), bg);
+    ui.painter().rect_stroke(r, cr(8), Stroke::new(1.0, HAIR), StrokeKind::Inside);
+    let g = ui.painter().layout_no_wrap(icon.to_string(), f(17.0), if on { TEXT } else { MUTED });
+    let pos = r.center() - g.size() / 2.0;
+    if mirror {
+        // draw the glyph flipped so the panel bar sits on the right
+        let mut shape = egui::epaint::TextShape::new(pos, g, TEXT);
+        shape.angle = std::f32::consts::PI;
+        shape.pos = r.center() + shape.galley.size() / 2.0;
+        ui.painter().add(shape);
+    } else {
+        ui.painter().galley(pos, g, TEXT);
+    }
+    resp
+}
+
+fn add_image(st: &mut State, db: &mut Db, di: usize, media: &mut Media, ctx: &egui::Context, name: String) {
+    let (w, h) = match media.texture(ctx, &name) {
+        Some(t) => {
+            let s = t.size_vec2();
+            let scale = (900.0 / s.x).min(700.0 / s.y).min(1.0);
+            (s.x * scale, s.y * scale)
+        }
+        None => (800.0, 450.0),
+    };
+    let id = db.id();
+    let slide = &mut db.decks[di].slides[st.slide];
+    slide.elements.push(Element { id, kind: ElKind::Image, x: (SW - w) / 2.0, y: (SH - h) / 2.0, w, h, image: Some(name), radius: 0.0, ..Default::default() });
+    st.selected = Some(id);
+}
+
+fn slide_strip(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media) {
+    let r = ui.max_rect();
+    ui.painter().rect_filled(r, 0.0, BG_DEEP);
+    ui.painter().line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, HAIR));
+    let mut move_op: Option<(usize, isize)> = None;
+    egui::ScrollArea::vertical().id_salt("strip").auto_shrink(false).show(ui, |ui| {
+        ui.add_space(8.0);
+        let n = db.decks[di].slides.len();
+        for i in 0..n {
+            let w = r.width() - 56.0;
+            let (row, resp) = ui.allocate_exact_size(vec2(r.width(), w * 9.0 / 16.0 + 16.0), Sense::click());
+            let thumb = Rect::from_min_size(pos2(row.left() + 40.0, row.top() + 8.0), vec2(w, w * 9.0 / 16.0));
+            ui.painter().text(pos2(row.left() + 24.0, thumb.top() + 8.0), Align2::CENTER_CENTER, format!("{}", i + 1), mono(12.0), if st.slide == i { TEXT } else { MUTED });
+            paint_slide(ui, thumb, &db.decks[di].slides[i], media, None);
+            let sel = st.slide == i;
+            ui.painter().rect_stroke(thumb, cr(6), Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { ACCENT } else if resp.hovered() { HAIR_STRONG } else { HAIR }), StrokeKind::Outside);
+            if resp.clicked() {
+                st.slide = i;
+                st.selected = None;
+                st.editing = None;
+            }
+            resp.context_menu(|ui| {
+                if ui.button(crate::i18n::tr("Move up")).clicked() {
+                    move_op = Some((i, -1));
+                    ui.close_menu();
+                }
+                if ui.button(crate::i18n::tr("Move down")).clicked() {
+                    move_op = Some((i, 1));
+                    ui.close_menu();
+                }
+            });
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(40.0);
+            ui.menu_button(RichText::new(format!("{}  {}", ph::PLUS, crate::i18n::tr("Add slide"))).color(TEXT2), |ui| {
+                if ui.button(crate::i18n::tr("Blank")).clicked() {
+                    let id = db.id();
+                    let bg = db.decks[di].slides.get(st.slide).map(|s| s.bg).unwrap_or([24, 24, 27]);
+                    db.decks[di].slides.insert(st.slide + 1, Slide { id, bg, ..Default::default() });
+                    st.slide += 1;
+                    ui.close_menu();
+                }
+                if ui.button(crate::i18n::tr("Title")).clicked() {
+                    let s = title_slide(db, crate::i18n::tr("Title"), crate::i18n::tr("Subtitle"));
+                    db.decks[di].slides.insert(st.slide + 1, s);
+                    st.slide += 1;
+                    ui.close_menu();
+                }
+                if ui.button(crate::i18n::tr("Heading and three frames")).clicked() {
+                    let sid = db.id();
+                    let mut s = Slide { id: sid, bg: [20, 20, 22], ..Default::default() };
+                    let hid = db.id();
+                    s.elements.push(Element { id: hid, kind: ElKind::Text, x: 120.0, y: 96.0, w: 1680.0, h: 100.0, text: crate::i18n::tr("References").into(), size: 72.0, bold: true, ..Default::default() });
+                    for k in 0..3 {
+                        let id = db.id();
+                        let tid = db.id();
+                        let x = 120.0 + k as f32 * 568.0;
+                        s.elements.push(Element { id, kind: ElKind::Rect, x, y: 260.0, w: 528.0, h: 600.0, fill: [35, 35, 37, 255], radius: 24.0, ..Default::default() });
+                        s.elements.push(Element { id: tid, kind: ElKind::Text, x, y: 884.0, w: 528.0, h: 60.0, text: crate::i18n::fmt(crate::i18n::tr("Frame {}"), &[&(k + 1)]), size: 36.0, fill: [161, 161, 166, 255], ..Default::default() });
+                    }
+                    db.decks[di].slides.insert(st.slide + 1, s);
+                    st.slide += 1;
+                    ui.close_menu();
+                }
+            });
+        });
+        ui.add_space(16.0);
+    });
+    if let Some((i, d)) = move_op {
+        let j = i as isize + d;
+        let slides = &mut db.decks[di].slides;
+        if j >= 0 && (j as usize) < slides.len() {
+            slides.swap(i, j as usize);
+            st.slide = j as usize;
+        }
+    }
+}
+
+/// Paint a slide into `rect`. `skip` hides the element being edited inline.
+fn paint_slide(ui: &mut Ui, rect: Rect, slide: &Slide, media: &mut Media, skip: Option<u64>) {
+    let s = rect.width() / SW;
+    let pa = ui.painter_at(rect);
+    pa.rect_filled(rect, 0.0, Color32::from_rgb(slide.bg[0], slide.bg[1], slide.bg[2]));
+    for e in &slide.elements {
+        if Some(e.id) == skip {
+            continue;
+        }
+        let r = Rect::from_min_size(pos2(rect.left() + e.x * s, rect.top() + e.y * s), vec2(e.w * s, e.h * s));
+        let rad = egui::CornerRadius::from((e.radius * s).min(255.0));
+        match e.kind {
+            ElKind::Rect => {
+                pa.rect_filled(r, rad, c32(e.fill));
+                if e.stroke_w > 0.0 {
+                    pa.rect_stroke(r, rad, Stroke::new(e.stroke_w * s, c32(e.stroke)), StrokeKind::Inside);
+                }
+            }
+            ElKind::Ellipse => {
+                pa.add(egui::Shape::ellipse_filled(r.center(), r.size() / 2.0, c32(e.fill)));
+                if e.stroke_w > 0.0 {
+                    pa.add(egui::Shape::ellipse_stroke(r.center(), r.size() / 2.0, Stroke::new(e.stroke_w * s, c32(e.stroke))));
+                }
+            }
+            ElKind::Line => {
+                pa.line_segment([r.left_center(), r.right_center()], Stroke::new((e.h * s).max(1.0).min(r.height().max(1.0)), c32(e.fill)));
+            }
+            ElKind::Text => {
+                let font = if e.bold { fm(e.size * s) } else { f(e.size * s) };
+                let mut job = egui::text::LayoutJob::simple(e.text.clone(), font, c32(e.fill), r.width().max(1.0));
+                job.halign = match e.align {
+                    HAlign::Left => egui::Align::Min,
+                    HAlign::Center => egui::Align::Center,
+                    HAlign::Right => egui::Align::Max,
+                };
+                let g = pa.layout_job(job);
+                let x = match e.align {
+                    HAlign::Left => r.left(),
+                    HAlign::Center => r.center().x,
+                    HAlign::Right => r.right(),
+                };
+                pa.galley(pos2(x, r.top()), g, c32(e.fill));
+            }
+            ElKind::Image => {
+                if let Some(tex) = e.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) {
+                    let (dst, uv) = fit_rect(r, tex.size_vec2(), true);
+                    pa.add(egui::Shape::Rect(egui::epaint::RectShape::filled(dst, rad, Color32::WHITE).with_texture(tex.id(), uv)));
+                } else {
+                    pa.rect_filled(r, rad, RAISED);
+                    pa.text(r.center(), Align2::CENTER_CENTER, ph::IMAGE, f((40.0 * s).max(10.0)), MUTED);
+                }
+            }
+        }
+    }
+}
+
+fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media) {
+    let area = ui.max_rect();
+    // toolbar
+    let tb = Rect::from_min_size(area.min, vec2(area.width(), 40.0));
+    let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(tb));
+    tui.horizontal_centered(|ui| {
+        let mut add = |kind: ElKind| -> Element {
+            match kind {
+                ElKind::Text => Element { kind, x: 160.0, y: 160.0, w: 900.0, h: 100.0, text: crate::i18n::tr("Text").into(), size: 64.0, ..Default::default() },
+                ElKind::Rect => Element { kind, x: 660.0, y: 340.0, w: 600.0, h: 400.0, fill: [255, 122, 69, 255], radius: 24.0, ..Default::default() },
+                ElKind::Ellipse => Element { kind, x: 760.0, y: 340.0, w: 400.0, h: 400.0, fill: [79, 124, 255, 255], ..Default::default() },
+                ElKind::Line => Element { kind, x: 160.0, y: 540.0, w: 800.0, h: 6.0, fill: [237, 237, 237, 255], ..Default::default() },
+                ElKind::Image => Element::default(),
+            }
+        };
+        let mut new_el: Option<Element> = None;
+        if ghost_button(ui, ph::TEXT_T, crate::i18n::tr("Text")).clicked() {
+            new_el = Some(add(ElKind::Text));
+        }
+        if ghost_button(ui, ph::SQUARE, crate::i18n::tr("Rectangle")).clicked() {
+            new_el = Some(add(ElKind::Rect));
+        }
+        if ghost_button(ui, ph::CIRCLE, crate::i18n::tr("Ellipse")).clicked() {
+            new_el = Some(add(ElKind::Ellipse));
+        }
+        if ghost_button(ui, "", crate::i18n::tr("Line")).clicked() {
+            new_el = Some(add(ElKind::Line));
+        }
+        if ghost_button(ui, ph::IMAGE, crate::i18n::tr("Image")).clicked() {
+            for n in media.pick_images() {
+                add_image(st, db, di, media, ui.ctx(), n);
+            }
+        }
+        if let Some(mut e) = new_el {
+            e.id = db.id();
+            st.selected = Some(e.id);
+            db.decks[di].slides[st.slide].elements.push(e);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let n = db.decks[di].slides.len();
+            ui.label(meta(format!("{} / {}", st.slide + 1, n)));
+        });
+    });
+
+    let stage = Rect::from_min_max(pos2(area.left(), tb.bottom() + 16.0), area.max);
+    let w = stage.width().min(stage.height() * 16.0 / 9.0);
+    let rect = Rect::from_center_size(pos2(stage.center().x, stage.top() + w * 9.0 / 32.0), vec2(w, w * 9.0 / 16.0));
+    let s = rect.width() / SW;
+
+    let bg = ui.interact(stage, ui.id().with("stage-bg"), Sense::click());
+    if bg.clicked() {
+        st.selected = None;
+        st.editing = None;
+    }
+
+    // shadow and slide
+    ui.painter().rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), cr(4), Color32::from_black_alpha(60));
+    paint_slide(ui, rect, &db.decks[di].slides[st.slide], media, st.editing);
+
+    let to_screen = |e: &Element| Rect::from_min_size(pos2(rect.left() + e.x * s, rect.top() + e.y * s), vec2(e.w * s, e.h * s));
+    let pointer_slide = |p: Pos2| pos2((p.x - rect.left()) / s, (p.y - rect.top()) / s);
+
+    // element hit areas, in paint order so the top one wins
+    let els: Vec<Element> = db.decks[di].slides[st.slide].elements.clone();
+    for e in &els {
+        let r = to_screen(e).expand(if e.kind == ElKind::Line { 6.0 } else { 0.0 });
+        let resp = ui.interact(r, ui.id().with(("el", e.id)), Sense::click_and_drag());
+        if resp.hovered() && st.selected != Some(e.id) {
+            ui.painter().rect_stroke(r, cr(2), Stroke::new(1.0, dim(ACCENT, 0.6)), StrokeKind::Outside);
+        }
+        if resp.clicked() || resp.drag_started() {
+            st.selected = Some(e.id);
+            if st.editing != Some(e.id) {
+                st.editing = None;
+            }
+        }
+        if resp.double_clicked() && e.kind == ElKind::Text {
+            st.editing = Some(e.id);
+        }
+        if resp.drag_started() && st.editing != Some(e.id) {
+            if let Some(p) = resp.interact_pointer_pos() {
+                st.drag = Some(Drag { el: e.id, handle: Handle::Move, start: pointer_slide(p), orig: [e.x, e.y, e.w, e.h] });
+            }
+        }
+    }
+
+    // selection + handles
+    if let Some(sel) = st.selected.and_then(|id| els.iter().find(|e| e.id == id)) {
+        let r = to_screen(sel);
+        ui.painter().rect_stroke(r, cr(2), Stroke::new(1.5, ACCENT), StrokeKind::Outside);
+        if st.editing != Some(sel.id) {
+            for (k, c) in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()].iter().enumerate() {
+                let hr = Rect::from_center_size(*c, vec2(10.0, 10.0));
+                let resp = ui.interact(hr.expand(3.0), ui.id().with(("h", sel.id, k)), Sense::drag());
+                ui.painter().rect(hr, cr(2), Color32::WHITE, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(if k == 0 || k == 3 { egui::CursorIcon::ResizeNwSe } else { egui::CursorIcon::ResizeNeSw });
+                }
+                if resp.drag_started() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        st.drag = Some(Drag { el: sel.id, handle: Handle::Corner(k as u8), start: pointer_slide(p), orig: [sel.x, sel.y, sel.w, sel.h] });
+                    }
+                }
+            }
+        }
+    }
+
+    // drag
+    if let Some(d) = st.drag {
+        let (down, p, shift) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.interact_pos(), i.modifiers.shift));
+        if !down {
+            st.drag = None;
+        } else if let Some(p) = p {
+            let cur = pointer_slide(p);
+            let dx = cur.x - d.start.x;
+            let dy = cur.y - d.start.y;
+            let [ox, oy, ow, oh] = d.orig;
+            if let Some(e) = db.decks[di].slides[st.slide].elements.iter_mut().find(|e| e.id == d.el) {
+                match d.handle {
+                    Handle::Move => {
+                        let mut nx = ox + dx;
+                        let mut ny = oy + dy;
+                        // snap centers and edges to the slide center and margins
+                        let tol = 8.0 / s;
+                        let mut guides_x = vec![];
+                        let mut guides_y = vec![];
+                        for (target, off) in [(SW / 2.0, ow / 2.0), (120.0, 0.0), (SW - 120.0, ow)] {
+                            if (nx + off - target).abs() < tol {
+                                nx = target - off;
+                                guides_x.push(target);
+                            }
+                        }
+                        for (target, off) in [(SH / 2.0, oh / 2.0), (96.0, 0.0), (SH - 96.0, oh)] {
+                            if (ny + off - target).abs() < tol {
+                                ny = target - off;
+                                guides_y.push(target);
+                            }
+                        }
+                        e.x = nx.round();
+                        e.y = ny.round();
+                        for gx in guides_x {
+                            let x = rect.left() + gx * s;
+                            ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, ACCENT));
+                        }
+                        for gy in guides_y {
+                            let y = rect.top() + gy * s;
+                            ui.painter().line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, ACCENT));
+                        }
+                    }
+                    Handle::Corner(k) => {
+                        let (mut x0, mut y0, mut x1, mut y1) = (ox, oy, ox + ow, oy + oh);
+                        match k {
+                            0 => {
+                                x0 += dx;
+                                y0 += dy;
+                            }
+                            1 => {
+                                x1 += dx;
+                                y0 += dy;
+                            }
+                            2 => {
+                                x0 += dx;
+                                y1 += dy;
+                            }
+                            _ => {
+                                x1 += dx;
+                                y1 += dy;
+                            }
+                        }
+                        let mut w = (x1 - x0).max(8.0);
+                        let mut h = (y1 - y0).max(4.0);
+                        let keep = (e.kind == ElKind::Image) != shift;
+                        if keep && oh > 0.0 {
+                            let a = ow / oh;
+                            if w / h > a {
+                                h = w / a;
+                            } else {
+                                w = h * a;
+                            }
+                        }
+                        e.w = w.round();
+                        e.h = h.round();
+                        e.x = if k == 0 || k == 2 { (ox + ow - w).round() } else { ox };
+                        e.y = if k == 0 || k == 1 { (oy + oh - h).round() } else { oy };
+                    }
+                }
+            }
+        }
+    }
+
+    // inline text editing
+    if let Some(eid) = st.editing {
+        if let Some(e) = db.decks[di].slides[st.slide].elements.iter_mut().find(|e| e.id == eid) {
+            let r = Rect::from_min_size(pos2(rect.left() + e.x * s, rect.top() + e.y * s), vec2(e.w * s, (e.h * s).max(e.size * s * 1.4)));
+            let font = if e.bold { fm(e.size * s) } else { f(e.size * s) };
+            let resp = ui.put(
+                r,
+                egui::TextEdit::multiline(&mut e.text)
+                    .font(font)
+                    .text_color(c32(e.fill))
+                    .frame(false)
+                    .margin(vec2(0.0, 0.0))
+                    .horizontal_align(match e.align {
+                        HAlign::Left => egui::Align::Min,
+                        HAlign::Center => egui::Align::Center,
+                        HAlign::Right => egui::Align::Max,
+                    })
+                    .desired_width(r.width()),
+            );
+            if !resp.has_focus() && !resp.lost_focus() {
+                resp.request_focus();
+            }
+            if resp.lost_focus() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                st.editing = None;
+            }
+        } else {
+            st.editing = None;
+        }
+    }
+
+    // keys
+    if !ui.ctx().wants_keyboard_input() {
+        let (del, dup, arrows, shift) = ui.input(|i| {
+            (
+                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                i.modifiers.command && i.key_pressed(Key::D),
+                [i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)],
+                i.modifiers.shift,
+            )
+        });
+        if let Some(id) = st.selected {
+            let step = if shift { 40.0 } else { 4.0 };
+            let els = &mut db.decks[di].slides[st.slide].elements;
+            if del {
+                els.retain(|e| e.id != id);
+                st.selected = None;
+            } else if let Some(e) = els.iter_mut().find(|e| e.id == id) {
+                if arrows[0] {
+                    e.x -= step;
+                }
+                if arrows[1] {
+                    e.x += step;
+                }
+                if arrows[2] {
+                    e.y -= step;
+                }
+                if arrows[3] {
+                    e.y += step;
+                }
+            }
+            if dup {
+                if let Some(e) = db.decks[di].slides[st.slide].elements.iter().find(|e| e.id == id).cloned() {
+                    let nid = db.id();
+                    db.decks[di].slides[st.slide].elements.push(Element { id: nid, x: e.x + 40.0, y: e.y + 40.0, ..e });
+                    st.selected = Some(nid);
+                }
+            }
+        } else {
+            let n = db.decks[di].slides.len();
+            if arrows[1] || arrows[3] {
+                st.slide = (st.slide + 1).min(n - 1);
+            }
+            if arrows[0] || arrows[2] {
+                st.slide = st.slide.saturating_sub(1);
+            }
+        }
+    }
+}
+
+fn color_row(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
+    ui.horizontal(|ui| {
+        let mut col = c32(*c);
+        if egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::OnlyBlend).changed() {
+            *c = arr(col);
+        }
+        ui.label(RichText::new(label).color(TEXT2));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // a few swatches from the clip palette plus white and ink
+            for sw in [Color32::from_rgb(20, 20, 22), Color32::from_rgb(237, 237, 237), ACCENT, CLIP[0], CLIP[3]] {
+                let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                ui.painter().circle_filled(r.center(), 7.0, sw);
+                ui.painter().circle_stroke(r.center(), 7.0, Stroke::new(1.0, HAIR_STRONG));
+                if resp.clicked() {
+                    let a = c[3];
+                    *c = arr(sw);
+                    c[3] = a;
+                }
+            }
+        });
+    });
+}
+
+fn inspector(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media) {
+    panel_frame(16).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(ui.available_height());
+        egui::ScrollArea::vertical().id_salt("d-insp").auto_shrink(false).show(ui, |ui| {
+            let si = st.slide;
+            let sel = st.selected.and_then(|id| db.decks[di].slides[si].elements.iter().position(|e| e.id == id));
+            if let Some(ei) = sel {
+                let mut layer: Option<isize> = None;
+                let mut delete = false;
+                let mut dup = false;
+                {
+                    let e = &mut db.decks[di].slides[si].elements[ei];
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(match e.kind {
+                            ElKind::Text => crate::i18n::tr("Text"),
+                            ElKind::Rect => crate::i18n::tr("Rectangle"),
+                            ElKind::Ellipse => crate::i18n::tr("Ellipse"),
+                            ElKind::Image => crate::i18n::tr("Image"),
+                            ElKind::Line => crate::i18n::tr("Line"),
+                        }).font(fm(15.0)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if icon_button(ui, ph::X, crate::i18n::tr("Deselect")).clicked() {
+                                st.selected = None;
+                            }
+                        });
+                    });
+                    field_label(ui, crate::i18n::tr("Position and size"));
+                    egui::Grid::new("pos").num_columns(4).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                        ui.label(muted(crate::i18n::tr("X")));
+                        ui.add(egui::DragValue::new(&mut e.x).speed(1.0));
+                        ui.label(muted(crate::i18n::tr("Y")));
+                        ui.add(egui::DragValue::new(&mut e.y).speed(1.0));
+                        ui.end_row();
+                        ui.label(muted(crate::i18n::tr("W")));
+                        ui.add(egui::DragValue::new(&mut e.w).speed(1.0).range(4.0..=4000.0));
+                        ui.label(muted(crate::i18n::tr("H")));
+                        ui.add(egui::DragValue::new(&mut e.h).speed(1.0).range(1.0..=4000.0));
+                        ui.end_row();
+                    });
+                    match e.kind {
+                        ElKind::Text => {
+                            field_label(ui, crate::i18n::tr("Text"));
+                            text_area(ui, &mut e.text, crate::i18n::tr("Type here"), 3);
+                            field_label(ui, crate::i18n::tr("Size"));
+                            ui.add(egui::Slider::new(&mut e.size, 12.0..=240.0).step_by(1.0));
+                            ui.horizontal(|ui| {
+                                ui.toggle_value(&mut e.bold, crate::i18n::tr("Medium weight"));
+                                ui.add_space(8.0);
+                                segmented(ui, &mut e.align, &[(HAlign::Left, crate::i18n::tr("Left")), (HAlign::Center, crate::i18n::tr("Center")), (HAlign::Right, crate::i18n::tr("Right"))]);
+                            });
+                            field_label(ui, crate::i18n::tr("Color"));
+                            color_row(ui, crate::i18n::tr("Text"), &mut e.fill);
+                        }
+                        ElKind::Rect | ElKind::Ellipse => {
+                            field_label(ui, crate::i18n::tr("Fill"));
+                            color_row(ui, crate::i18n::tr("Fill"), &mut e.fill);
+                            field_label(ui, crate::i18n::tr("Border"));
+                            color_row(ui, crate::i18n::tr("Border"), &mut e.stroke);
+                            ui.add(egui::Slider::new(&mut e.stroke_w, 0.0..=40.0).text("width"));
+                            if e.kind == ElKind::Rect {
+                                field_label(ui, crate::i18n::tr("Corner radius"));
+                                ui.add(egui::Slider::new(&mut e.radius, 0.0..=300.0));
+                            }
+                        }
+                        ElKind::Line => {
+                            field_label(ui, crate::i18n::tr("Color"));
+                            color_row(ui, crate::i18n::tr("Line"), &mut e.fill);
+                            field_label(ui, crate::i18n::tr("Thickness"));
+                            ui.add(egui::Slider::new(&mut e.h, 1.0..=60.0));
+                        }
+                        ElKind::Image => {
+                            field_label(ui, crate::i18n::tr("Corner radius"));
+                            ui.add(egui::Slider::new(&mut e.radius, 0.0..=300.0));
+                            ui.label(muted(crate::i18n::tr("Images keep their shape when resized. Hold Shift to stretch.")));
+                            if ghost_button(ui, ph::IMAGE, crate::i18n::tr("Replace image")).clicked() {
+                                if let Some(p) = rfd::FileDialog::new().add_filter(crate::i18n::tr("Images"), &["png", "jpg", "jpeg", "webp", "gif", "bmp"]).pick_file() {
+                                    if let Some(n) = media.import(&p) {
+                                        e.image = Some(n);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ui.add_space(12.0);
+                    field_label(ui, crate::i18n::tr("Arrange"));
+                    ui.horizontal_wrapped(|ui| {
+                        if ghost_button(ui, ph::ARROW_UP, crate::i18n::tr("Forward")).clicked() {
+                            layer = Some(1);
+                        }
+                        if ghost_button(ui, ph::ARROW_DOWN, crate::i18n::tr("Back")).clicked() {
+                            layer = Some(-1);
+                        }
+                        if ghost_button(ui, "", crate::i18n::tr("Center")).clicked() {
+                            e.x = ((SW - e.w) / 2.0).round();
+                            e.y = ((SH - e.h) / 2.0).round();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ghost_button(ui, ph::COPY, crate::i18n::tr("Duplicate")).clicked() {
+                            dup = true;
+                        }
+                        if ghost_button(ui, ph::TRASH, crate::i18n::tr("Delete")).clicked() {
+                            delete = true;
+                        }
+                    });
+                }
+                let els = &mut db.decks[di].slides[si].elements;
+                if let Some(d) = layer {
+                    let j = ei as isize + d;
+                    if j >= 0 && (j as usize) < els.len() {
+                        els.swap(ei, j as usize);
+                    }
+                }
+                if dup {
+                    let e = els[ei].clone();
+                    let nid = db.id();
+                    db.decks[di].slides[si].elements.push(Element { id: nid, x: e.x + 40.0, y: e.y + 40.0, ..e });
+                    st.selected = Some(nid);
+                } else if delete {
+                    els.remove(ei);
+                    st.selected = None;
+                }
+            } else {
+                let projects: Vec<(u64, String)> = db.projects.iter().map(|p| (p.id, p.title.clone())).collect();
+                let mut del_slide = false;
+                let mut dup_slide = false;
+                let mut del_deck = false;
+                {
+                    let deck = &mut db.decks[di];
+                    ui.label(muted(crate::i18n::tr("Deck")));
+                    ui.add(egui::TextEdit::singleline(&mut deck.name).font(fm(16.0)).frame(false).desired_width(f32::INFINITY));
+                    field_label(ui, crate::i18n::tr("Project"));
+                    let cur = projects.iter().find(|p| Some(p.0) == deck.project_id).map(|p| p.1.clone()).unwrap_or(crate::i18n::tr("No project").into());
+                    egui::ComboBox::from_id_salt("deck-proj").width(ui.available_width()).selected_text(cur).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut deck.project_id, None, crate::i18n::tr("No project"));
+                        for (id, t) in &projects {
+                            ui.selectable_value(&mut deck.project_id, Some(*id), t);
+                        }
+                    });
+                    ui.add_space(12.0);
+                    hairline_h(ui);
+                    ui.add_space(8.0);
+                    let slide = &mut deck.slides[si];
+                    ui.label(RichText::new(crate::i18n::fmt(crate::i18n::tr("Slide {}"), &[&(si + 1)])).font(fm(15.0)));
+                    field_label(ui, crate::i18n::tr("Background"));
+                    let mut bg = [slide.bg[0], slide.bg[1], slide.bg[2], 255];
+                    color_row(ui, crate::i18n::tr("Background"), &mut bg);
+                    slide.bg = [bg[0], bg[1], bg[2]];
+                    field_label(ui, crate::i18n::tr("Speaker notes"));
+                    text_area(ui, &mut slide.notes, crate::i18n::tr("What to say on this slide"), 4);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ghost_button(ui, ph::COPY, crate::i18n::tr("Duplicate slide")).clicked() {
+                            dup_slide = true;
+                        }
+                        if deck.slides.len() > 1 && ghost_button(ui, ph::TRASH, crate::i18n::tr("Delete slide")).clicked() {
+                            del_slide = true;
+                        }
+                    });
+                    ui.add_space(16.0);
+                    ui.label(muted(crate::i18n::tr("Double-click text to edit it on the slide. Arrows nudge, Shift+arrows move further, Ctrl+D duplicates. Drop images from Explorer onto the page.")));
+                    ui.add_space(16.0);
+                    if !st.confirm_delete {
+                        if ui.add(egui::Button::new(RichText::new(format!("{}  {}", ph::TRASH, crate::i18n::tr("Delete deck"))).color(TEXT2)).frame(false)).clicked() {
+                            st.confirm_delete = true;
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(crate::i18n::tr("Delete for good?")).color(NEG));
+                            if ui.button(crate::i18n::tr("Delete")).clicked() {
+                                del_deck = true;
+                            }
+                            if ui.button(crate::i18n::tr("Keep")).clicked() {
+                                st.confirm_delete = false;
+                            }
+                        });
+                    }
+                }
+                if dup_slide {
+                    let mut s = db.decks[di].slides[si].clone();
+                    s.id = db.id();
+                    for e in s.elements.iter_mut() {
+                        e.id = db.id();
+                    }
+                    db.decks[di].slides.insert(si + 1, s);
+                    st.slide = si + 1;
+                }
+                if del_slide {
+                    db.decks[di].slides.remove(si);
+                    st.slide = si.saturating_sub(1);
+                }
+                if del_deck {
+                    db.decks.remove(di);
+                    st.current = None;
+                    st.confirm_delete = false;
+                }
+            }
+        });
+    });
+}
+
+fn present(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, i: usize) {
+    let Some(di) = deck_idx(st, db) else {
+        st.present = None;
+        return;
+    };
+    let screen = ui.ctx().screen_rect();
+    let n = db.decks[di].slides.len();
+    let i = i.min(n.saturating_sub(1));
+    let (next, prev, esc) = ui.ctx().input(|inp| {
+        (
+            inp.key_pressed(Key::ArrowRight) || inp.key_pressed(Key::Space) || inp.key_pressed(Key::PageDown) || inp.pointer.primary_clicked(),
+            inp.key_pressed(Key::ArrowLeft) || inp.key_pressed(Key::PageUp) || inp.pointer.secondary_clicked(),
+            inp.key_pressed(Key::Escape),
+        )
+    });
+    egui::Area::new(egui::Id::new("present")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ui.ctx(), |ui| {
+        ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
+        let w = screen.width().min(screen.height() * 16.0 / 9.0);
+        let r = Rect::from_center_size(screen.center(), vec2(w, w * 9.0 / 16.0));
+        if n > 0 {
+            paint_slide(ui, r, &db.decks[di].slides[i], media, None);
+        }
+        ui.painter().text(screen.right_bottom() - vec2(24.0, 20.0), Align2::RIGHT_BOTTOM, crate::i18n::fmt(crate::i18n::tr("{} / {}  ·  Esc to exit"), &[&(i + 1), &(n)]), f(12.0), Color32::from_white_alpha(60));
+        ui.allocate_rect(screen, Sense::click());
+    });
+    if esc || (next && i + 1 >= n) {
+        st.present = None;
+        st.slide = i;
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+    } else if next {
+        st.present = Some(i + 1);
+    } else if prev {
+        st.present = Some(i.saturating_sub(1));
+    }
+}
