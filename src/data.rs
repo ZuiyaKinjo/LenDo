@@ -404,6 +404,10 @@ pub struct Item {
     pub color: u8,
     pub text: String,
     pub image: Option<String>,
+    /// degrees, clockwise, around the item's center
+    pub rot: f32,
+    pub flip_x: bool,
+    pub flip_y: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -428,10 +432,14 @@ pub struct IdeaBoard {
     pub zoom: f32,
     pub created: i64,
     pub updated: i64,
+    /// the board's own background; None follows the app theme
+    pub bg: Option<[u8; 3]>,
+    /// 0 dots, 1 lines, 2 nothing
+    pub grid: u8,
 }
 impl Default for IdeaBoard {
     fn default() -> Self {
-        Self { id: 0, name: "New board".into(), project_id: None, items: vec![], links: vec![], pan: [0.0, 0.0], zoom: 1.0, created: now_ts(), updated: now_ts() }
+        Self { id: 0, name: "New board".into(), project_id: None, items: vec![], links: vec![], pan: [0.0, 0.0], zoom: 1.0, created: now_ts(), updated: now_ts(), bg: None, grid: 0 }
     }
 }
 
@@ -470,6 +478,90 @@ pub struct Settings {
     pub usd_rate: f64,
     pub check_updates: bool,
     pub theme: Theme,
+    /// spending limit per month in the main currency, 0 = none
+    pub monthly_budget: f64,
+    /// floating reference windows, reopened where they were left
+    pub refs: Vec<RefSpec>,
+}
+
+/// A small always-on-top window that shows a storyboard, deck or board while you work elsewhere.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct RefSpec {
+    pub id: u64,
+    /// 0 storyboard, 1 deck, 2 idea board
+    pub kind: u8,
+    pub doc: u64,
+    pub pinned: bool,
+    pub hud: bool,
+    /// slide or shot shown
+    pub index: usize,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub pos: Option<[f32; 2]>,
+    pub size: [f32; 2],
+}
+impl Default for RefSpec {
+    fn default() -> Self {
+        Self { id: 0, kind: 0, doc: 0, pinned: true, hud: true, index: 0, zoom: 0.0, pan: [0.0, 0.0], pos: None, size: [520.0, 340.0] }
+    }
+}
+
+/// Something bought: gear, software, assets, bills.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Expense {
+    pub id: u64,
+    pub date: NaiveDate,
+    pub title: String,
+    pub amount: f64,
+    /// "฿" or "$"; empty means the main currency
+    pub currency: String,
+    pub category: String,
+    pub note: String,
+}
+impl Default for Expense {
+    fn default() -> Self {
+        Self { id: 0, date: today(), title: String::new(), amount: 0.0, currency: String::new(), category: "Other".into(), note: String::new() }
+    }
+}
+
+/// A bigger goal broken into steps: a channel relaunch, a portfolio reel, learning a tool.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Plan {
+    pub id: u64,
+    pub title: String,
+    pub note: String,
+    pub color: u8,
+    pub target: Option<NaiveDate>,
+    pub project_id: Option<u64>,
+    pub steps: Vec<PlanStep>,
+    /// 0 active, 1 paused, 2 done
+    pub status: u8,
+    pub created: i64,
+}
+impl Default for Plan {
+    fn default() -> Self {
+        Self { id: 0, title: String::new(), note: String::new(), color: 0, target: None, project_id: None, steps: vec![], status: 0, created: now_ts() }
+    }
+}
+impl Plan {
+    pub fn progress(&self) -> f32 {
+        if self.steps.is_empty() {
+            return if self.status == 2 { 1.0 } else { 0.0 };
+        }
+        self.steps.iter().filter(|s| s.done).count() as f32 / self.steps.len() as f32
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PlanStep {
+    pub id: u64,
+    pub text: String,
+    pub done: bool,
+    pub due: Option<NaiveDate>,
 }
 
 /// How LenDo looks: the accent and what sits behind the pages.
@@ -491,6 +583,10 @@ pub struct Theme {
     pub darken: f32,
     /// how much of the graphite page surface covers the backdrop, 0..1
     pub cover: f32,
+    /// opacity of cards, panels and toolbars, 0..1
+    pub boxes: f32,
+    /// blur of what shows through see-through boxes, px at 1080p
+    pub glass: f32,
 }
 impl Default for Theme {
     fn default() -> Self {
@@ -504,6 +600,8 @@ impl Default for Theme {
             blur: 0.0,
             darken: 0.35,
             cover: 1.0,
+            boxes: 1.0,
+            glass: 24.0,
         }
     }
 }
@@ -520,6 +618,8 @@ impl Default for Settings {
             usd_rate: 33.0,
             check_updates: true,
             theme: Theme::default(),
+            monthly_budget: 0.0,
+            refs: vec![],
         }
     }
 }
@@ -537,6 +637,8 @@ pub struct Db {
     pub decks: Vec<Deck>,
     pub boards: Vec<IdeaBoard>,
     pub library: Vec<LibItem>,
+    pub expenses: Vec<Expense>,
+    pub plans: Vec<Plan>,
     pub time_logs: Vec<TimeLog>,
     /// (project id, start timestamp) while a timer runs
     pub timer: Option<(u64, i64)>,
@@ -565,6 +667,21 @@ impl Db {
     /// Currency symbol a project is priced in.
     pub fn cur_of(&self, p: &Project) -> String {
         if p.currency.is_empty() { self.settings.currency.clone() } else { p.currency.clone() }
+    }
+
+    /// Any amount in the main currency.
+    pub fn to_main(&self, amount: f64, cur: &str) -> f64 {
+        let main = &self.settings.currency;
+        let rate = if self.settings.usd_rate > 0.0 { self.settings.usd_rate } else { 33.0 };
+        if cur.is_empty() || cur == main {
+            amount
+        } else if cur == "$" && main == "฿" {
+            amount * rate
+        } else if cur == "฿" && main == "$" {
+            amount / rate
+        } else {
+            amount
+        }
     }
 
     /// A project's price in the main currency, for totals.
@@ -851,10 +968,10 @@ impl Db {
         for (x, y, c, t) in notes {
             let id = db.id();
             ids.push(id);
-            board.items.push(Item { id, kind: ItemKind::Sticky, x, y, w: 200.0, h: 200.0, color: c, text: t.into(), image: None });
+            board.items.push(Item { id, kind: ItemKind::Sticky, x, y, w: 200.0, h: 200.0, color: c, text: t.into(), image: None, ..Default::default() });
         }
         let id = db.id();
-        board.items.push(Item { id, kind: ItemKind::Text, x: -260.0, y: -220.0, w: 520.0, h: 48.0, color: 0, text: "Chorus moments".into(), image: None });
+        board.items.push(Item { id, kind: ItemKind::Text, x: -260.0, y: -220.0, w: 520.0, h: 48.0, color: 0, text: "Chorus moments".into(), image: None, ..Default::default() });
         board.links.push(Link { from: ids[0], to: ids[3], ..Default::default() });
         db.boards.push(board);
 

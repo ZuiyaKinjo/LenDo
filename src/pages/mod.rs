@@ -6,6 +6,7 @@ pub mod earnings;
 pub mod home;
 pub mod idea;
 pub mod library;
+pub mod plans;
 pub mod queue;
 pub mod settings;
 pub mod storyboard;

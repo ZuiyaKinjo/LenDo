@@ -212,7 +212,7 @@ fn deck_idx(st: &State, db: &Db) -> Option<usize> {
     st.current.and_then(|id| db.decks.iter().position(|d| d.id == id))
 }
 
-pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &mut Nav) {
+pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, nav: &mut Nav) {
     if st.current.is_some_and(|id| !db.decks.iter().any(|d| d.id == id)) {
         st.current = None;
     }
@@ -227,7 +227,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &
     let full = ui.available_rect_before_wrap();
     let top = Rect::from_min_size(full.min, vec2(full.width(), 72.0));
     let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(top.shrink2(vec2(24.0, 16.0))));
-    top_bar(&mut tui, st, db);
+    top_bar(&mut tui, st, db, nav);
 
     let Some(di) = deck_idx(st, db) else {
         let mut e = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(full.left(), top.bottom() + 80.0), full.max)));
@@ -323,7 +323,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &
     ui.allocate_rect(full, Sense::hover());
 }
 
-fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db) {
+fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
     ui.horizontal_centered(|ui| {
         if back_button(ui, crate::i18n::tr("All designs")) {
             st.current = None;
@@ -354,6 +354,10 @@ fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db) {
                 if toggle_icon(ui, ph::SIDEBAR_SIMPLE, !st.hide_inspector, insp_tip, true).clicked() {
                     st.hide_inspector = !st.hide_inspector;
                 }
+                if let (Some(at), Some(id)) = (crate::refs::popout_button(ui), st.current) {
+                    nav.pop_ref = Some((crate::refs::DECK, id, at));
+                }
+                ui.add_space(8.0);
                 let strip_tip = if st.hide_strip { crate::i18n::tr("Show slides") } else { crate::i18n::tr("Hide slides") };
                 if toggle_icon(ui, ph::SIDEBAR_SIMPLE, !st.hide_strip, strip_tip, false).clicked() {
                     st.hide_strip = !st.hide_strip;
@@ -530,7 +534,7 @@ enum SlideOp {
 }
 
 /// Paint a slide into `rect`. `skip` hides the element being edited inline.
-fn paint_slide(ui: &mut Ui, rect: Rect, slide: &Slide, media: &mut Media, skip: Option<u64>) {
+pub fn paint_slide(ui: &mut Ui, rect: Rect, slide: &Slide, media: &mut Media, skip: Option<u64>) {
     let s = rect.width() / SW;
     let pa = ui.painter_at(rect);
     pa.rect_filled(rect, 0.0, Color32::from_rgb(slide.bg[0], slide.bg[1], slide.bg[2]));

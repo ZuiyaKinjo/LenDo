@@ -82,6 +82,10 @@ impl State {
         self.scroll_x = 0.0;
         self.pause();
     }
+    /// The open storyboard and its playhead, for reference windows that follow along.
+    pub fn now(&self) -> Option<(u64, f32)> {
+        self.current.map(|id| (id, self.playhead))
+    }
     pub fn pause(&mut self) {
         self.playing = false;
         self.audio.stop_all();
@@ -314,7 +318,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, nav: &m
 
     let top = Rect::from_min_size(full.min, vec2(full.width(), 72.0));
     let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(top.shrink2(vec2(24.0, 16.0))));
-    top_bar(&mut tui, st, db);
+    top_bar(&mut tui, st, db, nav);
 
     let Some(idx) = st.current.and_then(|id| db.storyboards.iter().position(|s| s.id == id)) else {
         ui.allocate_rect(full, Sense::hover());
@@ -383,7 +387,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, nav: &m
     ui.allocate_rect(full, Sense::hover());
 }
 
-fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db) {
+fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
     ui.horizontal_centered(|ui| {
         if back_button(ui, "All storyboards") {
             st.current = None;
@@ -401,6 +405,10 @@ fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db) {
         });
         let Some(idx) = st.current.and_then(|id| db.storyboards.iter().position(|s| s.id == id)) else { return };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(at) = crate::refs::popout_button(ui) {
+                nav.pop_ref = Some((crate::refs::STORYBOARD, db.storyboards[idx].id, at));
+            }
+            ui.add_space(8.0);
             if ghost_button(ui, ph::FILE_ARROW_DOWN, tr("Export shot list")).clicked() {
                 export(&db.storyboards[idx], db);
             }

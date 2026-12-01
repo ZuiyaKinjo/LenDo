@@ -267,7 +267,8 @@ fn theme_panel(ui: &mut Ui, db: &mut Db, media: &mut crate::media::Media, backdr
                     color_button(ui, &mut t.color1);
                     ui.label(muted(crate::i18n::tr("Shown while the image loads")));
                 });
-                ui.add(egui::Slider::new(&mut t.blur, 0.0..=60.0).step_by(1.0).suffix(" px").text(crate::i18n::tr("Blur")));
+                ui.add(egui::Slider::new(&mut t.blur, 0.0..=60.0).step_by(1.0).suffix(" px").text(crate::i18n::tr("Background blur")));
+                ui.add(egui::Slider::new(&mut t.glass, 0.0..=80.0).step_by(1.0).suffix(" px").text(crate::i18n::tr("Box blur")));
                 ui.add(egui::Slider::new(&mut t.darken, 0.0..=0.9).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(crate::i18n::tr("Darken")));
             }
             _ => {
@@ -279,6 +280,9 @@ fn theme_panel(ui: &mut Ui, db: &mut Db, media: &mut crate::media::Media, backdr
         }
         ui.add_space(4.0);
         ui.add(egui::Slider::new(&mut t.cover, 0.0..=1.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(crate::i18n::tr("Page surface")));
-        ui.label(muted(crate::i18n::tr("How much of the graphite page covers the background. Cards stay solid so text keeps reading.")));
+        ui.label(muted(crate::i18n::tr("How much of the graphite page covers the background")));
+        ui.add_space(4.0);
+        ui.add(egui::Slider::new(&mut t.boxes, 0.0..=1.0).step_by(0.01).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(crate::i18n::tr("Boxes")));
+        ui.label(muted(crate::i18n::tr("Opacity of cards, panels and toolbars. Over an image, what shows through them is blurred by Box blur.")));
     });
 }

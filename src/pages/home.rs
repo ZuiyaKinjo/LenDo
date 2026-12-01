@@ -191,7 +191,7 @@ fn timeline(ui: &mut Ui, st: &State, db: &Db, nav: &mut Nav) {
         let x = rect.left() + label_w + i as f32 * day_w;
         let weekend = d.weekday().num_days_from_monday() >= 5;
         if weekend && i < days {
-            pa.rect_filled(Rect::from_min_max(pos2(x, rect.top() + head_h), pos2(x + day_w, rect.bottom())), 0.0, egui::Color32::from_rgb(0x1c, 0x1c, 0x1e));
+            pa.rect_filled(Rect::from_min_max(pos2(x, rect.top() + head_h), pos2(x + day_w, rect.bottom())), 0.0, egui::Color32::from_white_alpha(4));
         }
         if d.weekday().num_days_from_monday() == 0 {
             pa.line_segment([pos2(x, rect.top() + head_h - 4.0), pos2(x, rect.bottom())], Stroke::new(1.0, HAIR));

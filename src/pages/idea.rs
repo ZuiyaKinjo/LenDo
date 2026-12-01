@@ -26,6 +26,7 @@ enum Tool {
 enum DragKind {
     Move,
     Resize,
+    Rotate,
 }
 
 #[derive(Clone)]
@@ -34,6 +35,8 @@ struct Drag {
     start: Pos2,
     /// item id with its original rect; a section carries its children along
     items: Vec<(u64, [f32; 4])>,
+    /// rotation when the drag began, for resizing and rotating turned items
+    rot0: f32,
 }
 
 pub struct State {
@@ -148,7 +151,7 @@ fn sticky_fill(c: u8) -> Color32 {
     Color32::from_rgb(m(b.r()), m(b.g()), m(b.b()))
 }
 
-pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &mut Nav) {
+pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, nav: &mut Nav) {
     if st.current.is_some_and(|id| !db.boards.iter().any(|b| b.id == id)) {
         st.current = None;
     }
@@ -175,7 +178,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &
     };
 
     canvas(ui, st, db, bi, media, full);
-    overlay(ui, st, db, bi, media, full);
+    overlay(ui, st, db, bi, media, full, nav);
     ui.allocate_rect(full, Sense::hover());
 }
 
@@ -184,7 +187,7 @@ fn template_board(db: &mut Db, key: &str) -> u64 {
     let mut b = IdeaBoard { id, name: tr("Untitled board").into(), ..Default::default() };
     let mut push = |db: &mut Db, b: &mut IdeaBoard, kind: ItemKind, x: f32, y: f32, w: f32, h: f32, color: u8, text: &str| {
         let iid = db.id();
-        b.items.push(Item { id: iid, kind, x, y, w, h, color, text: text.into(), image: None });
+        b.items.push(Item { id: iid, kind, x, y, w, h, color, text: text.into(), image: None, ..Default::default() });
         iid
     };
     match key {
@@ -324,10 +327,10 @@ fn mini_map(ui: &mut Ui, r: Rect, b: &IdeaBoard, media: &mut Media) {
     }
 }
 
-struct View {
-    center: Pos2,
-    pan: Vec2,
-    zoom: f32,
+pub struct View {
+    pub center: Pos2,
+    pub pan: Vec2,
+    pub zoom: f32,
 }
 impl View {
     fn to_screen(&self, p: Pos2) -> Pos2 {
@@ -355,7 +358,6 @@ fn edge_point(r: Rect, toward: Pos2) -> Pos2 {
 fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media, full: Rect) {
     let bg = ui.interact(full, ui.id().with("idea-bg"), Sense::click_and_drag());
     let pa = ui.painter_at(full);
-    pa.rect_filled(full, 0.0, page_bg());
 
     if let Some((z0, p0, z1, p1)) = st.zoom_to {
         let b = &mut db.boards[bi];
@@ -416,37 +418,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     let b = &db.boards[bi];
     let v = View { center: full.center(), pan: Vec2::from(b.pan), zoom: b.zoom };
 
-    // dot grid: the spacing doubles as you zoom out, so dots stay 12 to 24 px apart on screen.
-    // Dots that are about to drop out fade, so the switch never pops.
-    {
-        let mut step_w = 24.0f32;
-        while step_w * v.zoom < 12.0 {
-            step_w *= 2.0;
-        }
-        while step_w * v.zoom >= 24.0 && step_w > 24.0 {
-            step_w /= 2.0;
-        }
-        let step = step_w * v.zoom;
-        let fine = ((step - 12.0) / 12.0).clamp(0.0, 1.0);
-        let w0 = v.to_world(full.min);
-        let w1 = v.to_world(full.max);
-        let ix0 = (w0.x / step_w).floor() as i64;
-        let iy0 = (w0.y / step_w).floor() as i64;
-        let ix1 = (w1.x / step_w).ceil() as i64;
-        let iy1 = (w1.y / step_w).ceil() as i64;
-        let strong = Color32::from_white_alpha(20);
-        let faint = Color32::from_white_alpha((20.0 * fine) as u8);
-        for iy in iy0..=iy1 {
-            for ix in ix0..=ix1 {
-                let coarse = ix.rem_euclid(2) == 0 && iy.rem_euclid(2) == 0;
-                let c = if coarse { strong } else { faint };
-                if c.a() == 0 {
-                    continue;
-                }
-                pa.circle_filled(v.to_screen(pos2(ix as f32 * step_w, iy as f32 * step_w)), 1.0, c);
-            }
-        }
-    }
+    pa.extend(backdrop_shapes(&v, &db.boards[bi], full));
 
     // place with a tool: click for the default size, or drag to draw the size you want
     let shape_tool = matches!(st.tool, Tool::Sticky | Tool::Text | Tool::Rect | Tool::Ellipse | Tool::Section);
@@ -503,7 +475,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 (None, Some(w)) => Rect::from_center_size(w, vec2(defaults.0, defaults.1)),
                 _ => Rect::NOTHING,
             };
-            let make = |kind: ItemKind, text: &str, color: u8| Item { id: 0, kind, x: area.left(), y: area.top(), w: area.width(), h: area.height(), color, text: text.into(), image: None };
+            let make = |kind: ItemKind, text: &str, color: u8| Item { id: 0, kind, x: area.left(), y: area.top(), w: area.width(), h: area.height(), color, text: text.into(), image: None, ..Default::default() };
             let new = match st.tool {
                 Tool::Sticky => Some(make(ItemKind::Sticky, "", st.color)),
                 Tool::Text => Some(make(ItemKind::Text, "", 0)),
@@ -563,7 +535,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
             Some(crate::clip::Pasted::Text(t)) => {
                 let id = db.id();
                 let (kind, w, h) = if t.chars().count() <= 160 { (ItemKind::Sticky, 200.0, 200.0) } else { (ItemKind::Text, 480.0, 48.0) };
-                db.boards[bi].items.push(Item { id, kind, x: at.x - w / 2.0, y: at.y - h / 2.0, w, h, color: st.color, text: t, image: None });
+                db.boards[bi].items.push(Item { id, kind, x: at.x - w / 2.0, y: at.y - h / 2.0, w, h, color: st.color, text: t, image: None, ..Default::default() });
                 st.selected = Some(id);
             }
             None => {}
@@ -607,7 +579,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         let at = st.menu_at;
         let mut add = |kind: ItemKind, w: f32, h: f32, color: u8, text: &str| {
             let id = db.id();
-            let it = Item { id, kind, x: at.x - w / 2.0, y: at.y - h / 2.0, w, h, color, text: text.into(), image: None };
+            let it = Item { id, kind, x: at.x - w / 2.0, y: at.y - h / 2.0, w, h, color, text: text.into(), image: None, ..Default::default() };
             if kind == ItemKind::Section {
                 db.boards[bi].items.insert(0, it);
             } else {
@@ -666,67 +638,8 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     let mut order: Vec<&Item> = items.iter().filter(|i| i.kind == ItemKind::Section).collect();
     order.extend(items.iter().filter(|i| i.kind != ItemKind::Section));
 
-    for it in &order {
-        let r = v.rect(it);
-        if !r.intersects(full) {
-            continue;
-        }
-        let pop = crate::anim::value_from(ui.ctx(), egui::Id::new(("item-in", it.id)), 0.0, 1.0, crate::anim::MED);
-        let r = Rect::from_center_size(r.center(), r.size() * (0.92 + 0.08 * pop));
-        let z = v.zoom;
-        let editing = st.editing == Some(it.id);
-        match it.kind {
-            ItemKind::Section => {
-                pa.rect_filled(r, cr(12), Color32::from_white_alpha(4));
-                pa.rect_stroke(r, cr(12), Stroke::new(1.0, HAIR_STRONG), StrokeKind::Inside);
-                if !editing {
-                    let g = pa.layout_no_wrap(if it.text.is_empty() { crate::i18n::tr("Section").into() } else { it.text.clone() }, fm((14.0 * z).clamp(9.0, 40.0)), TEXT2);
-                    let tag = Rect::from_min_size(r.min + vec2(0.0, -g.size().y - 10.0), g.size() + vec2(16.0, 8.0));
-                    pa.rect_filled(tag, cr(6), RAISED);
-                    pa.galley(tag.min + vec2(8.0, 4.0), g, TEXT2);
-                }
-            }
-            ItemKind::Sticky => {
-                pa.rect_filled(r.translate(vec2(0.0, 4.0 * z)), cr(6), Color32::from_black_alpha(70));
-                pa.rect_filled(r, cr(6), sticky_fill(it.color));
-                if !editing {
-                    let g = pa.layout(it.text.clone(), f((17.0 * z).max(4.0)), Color32::from_rgb(28, 24, 20), (r.width() - 32.0 * z).max(4.0));
-                    pa.with_clip_rect(r.intersect(full)).galley(r.min + vec2(16.0, 16.0) * z, g, TEXT);
-                }
-            }
-            ItemKind::Text => {
-                if !editing {
-                    let text = if it.text.is_empty() { crate::i18n::tr("Text").to_string() } else { it.text.clone() };
-                    let g = pa.layout(text, fm((26.0 * z).max(4.0)), if it.text.is_empty() { MUTED } else { TEXT }, r.width().max(4.0));
-                    pa.galley(r.min, g, TEXT);
-                }
-            }
-            ItemKind::Rect | ItemKind::Ellipse => {
-                let c = clip(it.color);
-                if it.kind == ItemKind::Rect {
-                    pa.rect_filled(r, cr(10), dim(c, 0.18));
-                    pa.rect_stroke(r, cr(10), Stroke::new(2.0, c), StrokeKind::Inside);
-                } else {
-                    pa.add(Shape::ellipse_filled(r.center(), r.size() / 2.0, dim(c, 0.18)));
-                    pa.add(Shape::ellipse_stroke(r.center(), r.size() / 2.0, Stroke::new(2.0, c)));
-                }
-                if !editing && !it.text.is_empty() {
-                    let mut job = egui::text::LayoutJob::simple(it.text.clone(), f((16.0 * z).max(4.0)), TEXT, (r.width() - 24.0 * z).max(4.0));
-                    job.halign = egui::Align::Center;
-                    let g = pa.layout_job(job);
-                    pa.galley(pos2(r.center().x, r.center().y - g.size().y / 2.0), g, TEXT);
-                }
-            }
-            ItemKind::Image => {
-                if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) {
-                    let (dst, uv) = fit_rect(r, tex.size_vec2(), true);
-                    pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, cr(6), Color32::WHITE).with_texture(tex.id(), uv)));
-                } else {
-                    pa.rect_filled(r, cr(6), RAISED);
-                }
-            }
-        }
-    }
+    let light = db.boards[bi].bg.is_some_and(|c| luma(c) > 140.0);
+    draw_items(&pa, ui.ctx(), &v, &order, media, full, st.editing, true, light);
 
     // connectors
     let right_click = ui.ctx().input(|i| i.pointer.secondary_clicked());
@@ -735,20 +648,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         let (Some(a), Some(bb)) = (items.iter().find(|i| i.id == l.from), items.iter().find(|i| i.id == l.to)) else { continue };
         let path = link_path(v.rect(a), v.rect(bb), l.style);
         let hot = ptr.is_some_and(|p| dist_to_path(p, &path) < 8.0) && st.tool == Tool::Select;
-        let col = if hot { TEXT } else { TEXT2 };
-        let stroke = Stroke::new(if hot { 2.0 } else { 1.5 }, col);
-        if l.dashed {
-            pa.extend(Shape::dashed_line(&path, stroke, 8.0, 5.0));
-        } else {
-            pa.add(Shape::line(path.clone(), stroke));
-        }
-        let n = path.len();
-        let p1 = path[n - 1];
-        let back = path.iter().rev().skip(1).find(|q| q.distance(p1) > 2.0).copied().unwrap_or(path[0]);
-        let dir = (p1 - back).normalized();
-        let nn = vec2(-dir.y, dir.x);
-        let s = 9.0;
-        pa.add(Shape::convex_polygon(vec![p1, p1 - dir * s + nn * s * 0.5, p1 - dir * s - nn * s * 0.5], col, Stroke::NONE));
+        draw_link(&pa, &path, l.dashed, hot, link_color(&db.boards[bi]));
         // only the arrow under the right-click competes for the menu
         let hit = if right_click && st.link_hit == Some(k) { ptr.map(|p| Rect::from_center_size(p, vec2(4.0, 4.0))).unwrap_or(Rect::NOTHING) } else { Rect::NOTHING };
         let (from, to) = (l.from, l.to);
@@ -782,8 +682,14 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         if !r.intersects(full) {
             continue;
         }
-        // sections are grabbed by their title tag or their border area
-        let hit = if it.kind == ItemKind::Section { Rect::from_min_size(r.min - vec2(0.0, 32.0), vec2(r.width().min(220.0), 32.0)) } else { r };
+        // sections are grabbed by their title tag; turned items by their bounding box
+        let hit = if it.kind == ItemKind::Section {
+            Rect::from_min_size(r.min - vec2(0.0, 32.0), vec2(r.width().min(220.0), 32.0))
+        } else if it.rot != 0.0 {
+            Rect::from_points(&turned(r, 0.0, it.rot.to_radians()))
+        } else {
+            r
+        };
         let resp = ui.interact(hit, ui.id().with(("it", it.id)), Sense::click_and_drag());
         if resp.clicked() || resp.drag_started() {
             if st.tool == Tool::Connect {
@@ -826,7 +732,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                     }
                 }
                 moving.dedup_by_key(|m| m.0);
-                st.drag = Some(Drag { kind: DragKind::Move, start: v.to_world(p), items: moving });
+                st.drag = Some(Drag { kind: DragKind::Move, start: v.to_world(p), items: moving, rot0: 0.0 });
             }
         }
         // right-click acts on the whole selection when the item is part of it
@@ -866,6 +772,26 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 crate::clip::mark_copied(if it.kind == ItemKind::Image { None } else { Some(it.text.as_str()) });
                 st.copied = Some((*it).clone());
                 crate::overlay::notify(m.ctx(), ph::COPY, tr("Copied"));
+            }
+            if it.kind != ItemKind::Section {
+                crate::menu::separator(m);
+                let mut turn = |m: &mut Ui, db: &mut Db, icon: &str, label: &str, f: &dyn Fn(&mut Item)| {
+                    if crate::menu::item(m, icon, label) {
+                        for x in db.boards[bi].items.iter_mut().filter(|x| targets.contains(&x.id) && x.kind != ItemKind::Section) {
+                            f(x);
+                        }
+                    }
+                };
+                turn(m, db, ph::ARROW_CLOCKWISE, tr("Rotate 90° right"), &|x| x.rot = (x.rot + 90.0).rem_euclid(360.0));
+                turn(m, db, ph::ARROW_COUNTER_CLOCKWISE, tr("Rotate 90° left"), &|x| x.rot = (x.rot - 90.0).rem_euclid(360.0));
+                if it.rot != 0.0 {
+                    turn(m, db, ph::ARROW_UP, tr("Straighten"), &|x| x.rot = 0.0);
+                }
+                if it.kind == ItemKind::Image {
+                    turn(m, db, ph::FLIP_HORIZONTAL, tr("Flip horizontal"), &|x| x.flip_x = !x.flip_x);
+                    turn(m, db, ph::FLIP_VERTICAL, tr("Flip vertical"), &|x| x.flip_y = !x.flip_y);
+                }
+                crate::menu::separator(m);
             }
             if crate::menu::item(m, ph::ARROW_LINE_UP, tr("Bring to front")) {
                 let b = &mut db.boards[bi];
@@ -973,14 +899,17 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     if st.picked.len() > 1 {
         for id in &st.picked {
             if let Some(i) = items.iter().find(|i| i.id == *id) {
-                pa.rect_stroke(v.rect(i).expand(3.0), cr(8), Stroke::new(1.5, accent()), StrokeKind::Outside);
+                outline(&pa, v.rect(i), i.rot, Stroke::new(1.5, accent()));
             }
         }
     }
     if let Some(sel) = st.selected.filter(|_| st.picked.len() <= 1).and_then(|id| items.iter().find(|i| i.id == id)) {
         let r = v.rect(sel);
-        pa.rect_stroke(r.expand(3.0), cr(8), Stroke::new(1.5, accent()), StrokeKind::Outside);
-        let hr = Rect::from_center_size(r.right_bottom() + vec2(3.0, 3.0), vec2(10.0, 10.0));
+        let ang = sel.rot.to_radians();
+        let c = r.center();
+        outline(&pa, r, sel.rot, Stroke::new(1.5, accent()));
+        let corner = rotp(c, r.right_bottom() + vec2(3.0, 3.0), ang);
+        let hr = Rect::from_center_size(corner, vec2(10.0, 10.0));
         let resp = ui.interact(hr.expand(3.0), ui.id().with(("rs", sel.id)), Sense::drag());
         pa.rect(hr, cr(2), Color32::WHITE, Stroke::new(1.0, accent()), StrokeKind::Inside);
         if resp.hovered() || resp.dragged() {
@@ -988,7 +917,32 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         }
         if resp.drag_started() {
             if let Some(p) = resp.interact_pointer_pos() {
-                st.drag = Some(Drag { kind: DragKind::Resize, start: v.to_world(p), items: vec![(sel.id, [sel.x, sel.y, sel.w, sel.h])] });
+                st.drag = Some(Drag { kind: DragKind::Resize, start: v.to_world(p), items: vec![(sel.id, [sel.x, sel.y, sel.w, sel.h])], rot0: sel.rot });
+            }
+        }
+        // a round handle above the item turns it; Shift snaps to 15°
+        if sel.kind != ItemKind::Section {
+            let top = rotp(c, pos2(c.x, r.top() - 3.0), ang);
+            let knob = rotp(c, pos2(c.x, r.top() - 26.0), ang);
+            pa.line_segment([top, knob], Stroke::new(1.0, dim(accent(), 0.7)));
+            let kr = Rect::from_center_size(knob, vec2(12.0, 12.0));
+            let kresp = ui.interact(kr.expand(4.0), ui.id().with(("rot", sel.id)), Sense::drag());
+            let hot = crate::anim::flag(ui.ctx(), kresp.id, kresp.hovered() || kresp.dragged(), crate::anim::FAST);
+            pa.circle(knob, 5.5 + hot, Color32::WHITE, Stroke::new(1.0, accent()));
+            if kresp.hovered() || kresp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                kresp.clone().on_hover_text(tr("Drag to rotate, Shift snaps to 15°"));
+            }
+            if kresp.drag_started() {
+                if let Some(p) = kresp.interact_pointer_pos() {
+                    st.drag = Some(Drag { kind: DragKind::Rotate, start: v.to_world(p), items: vec![(sel.id, [sel.x, sel.y, sel.w, sel.h])], rot0: sel.rot });
+                }
+            }
+            if st.drag.as_ref().is_some_and(|d| d.kind == DragKind::Rotate) {
+                let g = pa.layout_no_wrap(format!("{:.0}°", sel.rot.rem_euclid(360.0)), mono(11.0), TEXT);
+                let lp = knob + vec2(12.0, -g.size().y / 2.0);
+                pa.rect_filled(Rect::from_min_size(lp, g.size()).expand2(vec2(6.0, 3.0)), cr(4), RAISED_HI);
+                pa.galley(lp, g, TEXT);
             }
         }
     }
@@ -1009,7 +963,23 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                             it.x = x + delta.x;
                             it.y = y + delta.y;
                         }
+                        DragKind::Rotate => {
+                            let c = pos2(x + ww / 2.0, y + hh / 2.0);
+                            let a0 = (d.start - c).angle();
+                            let a1 = (w - c).angle();
+                            let mut deg = d.rot0 + (a1 - a0).to_degrees();
+                            if shift {
+                                deg = (deg / 15.0).round() * 15.0;
+                            }
+                            it.rot = deg.rem_euclid(360.0);
+                            if it.rot > 359.5 {
+                                it.rot = 0.0;
+                            }
+                        }
                         DragKind::Resize => {
+                            // work in the item's own turned frame, keeping its top-left corner in place
+                            let ang = d.rot0.to_radians();
+                            let delta = vec2(delta.x * ang.cos() + delta.y * ang.sin(), -delta.x * ang.sin() + delta.y * ang.cos());
                             let mut nw = (ww + delta.x).max(40.0);
                             let mut nh = (hh + delta.y).max(24.0);
                             if (it.kind == ItemKind::Image || it.kind == ItemKind::Sticky) != shift {
@@ -1020,6 +990,11 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                                     nw = nh * a;
                                 }
                             }
+                            let c0 = pos2(x + ww / 2.0, y + hh / 2.0);
+                            let tl = rotp(c0, pos2(*x, *y), ang);
+                            let c1 = tl + vec2(nw / 2.0 * ang.cos() - nh / 2.0 * ang.sin(), nw / 2.0 * ang.sin() + nh / 2.0 * ang.cos());
+                            it.x = c1.x - nw / 2.0;
+                            it.y = c1.y - nh / 2.0;
                             it.w = nw;
                             it.h = nh;
                         }
@@ -1036,9 +1011,9 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
             let r = v.rect(it);
             let (font, color, inner) = match it.kind {
                 ItemKind::Sticky => (f((17.0 * zoom).max(6.0)), Color32::from_rgb(28, 24, 20), r.shrink(16.0 * zoom)),
-                ItemKind::Text => (fm((26.0 * zoom).max(6.0)), TEXT, r),
+                ItemKind::Text => (fm((26.0 * zoom).max(6.0)), if light { Color32::from_rgb(0x1e, 0x1e, 0x22) } else { TEXT }, r),
                 ItemKind::Section => (fm((14.0 * zoom).max(9.0)), TEXT, Rect::from_min_size(r.min - vec2(-8.0, 28.0), vec2(r.width().min(320.0), 24.0))),
-                _ => (f((16.0 * zoom).max(6.0)), TEXT, Rect::from_center_size(r.center(), vec2(r.width() - 24.0 * zoom, 24.0 * zoom))),
+                _ => (f((16.0 * zoom).max(6.0)), if light { Color32::from_rgb(0x1e, 0x1e, 0x22) } else { TEXT }, Rect::from_center_size(r.center(), vec2(r.width() - 24.0 * zoom, 24.0 * zoom))),
             };
             let resp = ui.put(
                 inner,
@@ -1152,7 +1127,7 @@ fn tool_btn(ui: &mut Ui, st: &mut State, tool: Tool, icon: &str, tip: &str) {
     }
 }
 
-fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media, full: Rect) {
+fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media, full: Rect, nav: &mut Nav) {
     // board picker, top left
     floating(ui, Rect::from_min_size(full.min + vec2(20.0, 20.0), vec2(10.0, 10.0)), "idea-top", |ui| {
         if back_button(ui, crate::i18n::tr("All boards")) {
@@ -1169,6 +1144,9 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
                 }
             }
         });
+        if let Some(at) = crate::refs::popout_button(ui) {
+            nav.pop_ref = Some((crate::refs::BOARD, db.boards[bi].id, at));
+        }
         if icon_button(ui, ph::PLUS, crate::i18n::tr("New board")).clicked() {
             let id = db.id();
             db.boards.push(IdeaBoard { id, ..Default::default() });
@@ -1186,6 +1164,30 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
                     ui.selectable_value(&mut b.project_id, Some(*id), t);
                 }
                 ui.selectable_value(&mut b.project_id, None, crate::i18n::tr("No project"));
+            }
+            ui.separator();
+            if let Some(b) = db.boards.iter_mut().find(|b| Some(b.id) == st.current) {
+                ui.label(muted(tr("Background")));
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(b.bg.is_none(), tr("Follow theme")).clicked() {
+                        b.bg = None;
+                    }
+                    let presets: [[u8; 3]; 6] = [[0x14, 0x14, 0x15], [0x12, 0x16, 0x22], [0x1f, 0x1b, 0x18], [0xee, 0xec, 0xe6], [0xf6, 0xf1, 0xe4], [0xdf, 0xe6, 0xee]];
+                    for c in presets {
+                        let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                        ui.painter().circle_filled(r.center(), 8.0, Color32::from_rgb(c[0], c[1], c[2]));
+                        ui.painter().circle_stroke(r.center(), 8.0, Stroke::new(1.0, if b.bg == Some(c) { TEXT } else { HAIR_STRONG }));
+                        if resp.clicked() {
+                            b.bg = Some(c);
+                        }
+                    }
+                    let mut c = b.bg.unwrap_or([0x14, 0x14, 0x15]);
+                    if ui.color_edit_button_srgb(&mut c).changed() {
+                        b.bg = Some(c);
+                    }
+                });
+                ui.label(muted(tr("Grid")));
+                segmented(ui, &mut b.grid, &[(0u8, tr("Dots")), (1u8, tr("Lines")), (2u8, tr("None"))]);
             }
             ui.separator();
             if !st.confirm_delete {
@@ -1301,6 +1303,273 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
             ui.add_space(4.0);
         });
     }
+}
+
+fn luma(c: [u8; 3]) -> f32 {
+    0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32
+}
+
+/// Arrow color: light on dark boards, dark on light ones.
+fn link_color(b: &IdeaBoard) -> Color32 {
+    match b.bg {
+        Some(c) if luma(c) > 140.0 => Color32::from_rgb(0x55, 0x55, 0x5c),
+        _ => TEXT2,
+    }
+}
+
+/// Board fill plus its grid. The spacing doubles as you zoom out so marks stay 12 to 24 px
+/// apart on screen, and the ones about to drop out fade so the switch never pops.
+fn backdrop_shapes(v: &View, b: &IdeaBoard, full: Rect) -> Vec<Shape> {
+    let mut out = vec![Shape::rect_filled(full, 0.0, match b.bg {
+        Some(c) => Color32::from_rgb(c[0], c[1], c[2]),
+        None => page_bg(),
+    })];
+    if b.grid == 2 {
+        return out;
+    }
+    let light = b.bg.is_some_and(|c| luma(c) > 140.0);
+    let mark = |a: f32| if light { Color32::from_black_alpha((a * 1.6) as u8) } else { Color32::from_white_alpha(a as u8) };
+    let mut step_w = 24.0f32;
+    while step_w * v.zoom < 12.0 {
+        step_w *= 2.0;
+    }
+    while step_w * v.zoom >= 24.0 && step_w > 24.0 {
+        step_w /= 2.0;
+    }
+    let step = step_w * v.zoom;
+    let fine = ((step - 12.0) / 12.0).clamp(0.0, 1.0);
+    let w0 = v.to_world(full.min);
+    let w1 = v.to_world(full.max);
+    let ix0 = (w0.x / step_w).floor() as i64;
+    let iy0 = (w0.y / step_w).floor() as i64;
+    let ix1 = (w1.x / step_w).ceil() as i64;
+    let iy1 = (w1.y / step_w).ceil() as i64;
+    if b.grid == 1 {
+        // lines every other step read calmer than a full mesh
+        let strong = mark(14.0);
+        let faint = mark(14.0 * fine * 0.6);
+        for ix in ix0..=ix1 {
+            let c = if ix.rem_euclid(2) == 0 { strong } else { faint };
+            if c.a() > 0 {
+                let x = v.to_screen(pos2(ix as f32 * step_w, 0.0)).x;
+                out.push(Shape::line_segment([pos2(x, full.top()), pos2(x, full.bottom())], Stroke::new(1.0, c)));
+            }
+        }
+        for iy in iy0..=iy1 {
+            let c = if iy.rem_euclid(2) == 0 { strong } else { faint };
+            if c.a() > 0 {
+                let y = v.to_screen(pos2(0.0, iy as f32 * step_w)).y;
+                out.push(Shape::line_segment([pos2(full.left(), y), pos2(full.right(), y)], Stroke::new(1.0, c)));
+            }
+        }
+        return out;
+    }
+    let strong = mark(20.0);
+    let faint = mark(20.0 * fine);
+    for iy in iy0..=iy1 {
+        for ix in ix0..=ix1 {
+            let coarse = ix.rem_euclid(2) == 0 && iy.rem_euclid(2) == 0;
+            let c = if coarse { strong } else { faint };
+            if c.a() == 0 {
+                continue;
+            }
+            out.push(Shape::circle_filled(v.to_screen(pos2(ix as f32 * step_w, iy as f32 * step_w)), 1.0, c));
+        }
+    }
+    out
+}
+
+/// Turn `p` around `c` by `ang` radians.
+fn rotp(c: Pos2, p: Pos2, ang: f32) -> Pos2 {
+    if ang == 0.0 {
+        return p;
+    }
+    let d = p - c;
+    let (s, co) = ang.sin_cos();
+    c + vec2(d.x * co - d.y * s, d.x * s + d.y * co)
+}
+
+/// Outline of a rounded rect turned around its center.
+fn turned(r: Rect, radius: f32, ang: f32) -> Vec<Pos2> {
+    let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    let mut pts = vec![];
+    let corners = [(r.right_bottom(), 0.0f32), (r.left_bottom(), 90.0), (r.left_top(), 180.0), (r.right_top(), 270.0)];
+    let sign = [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0)];
+    for (k, (p, start)) in corners.iter().enumerate() {
+        if rad < 0.5 {
+            pts.push(*p);
+            continue;
+        }
+        let cc = *p + sign[k] * rad;
+        for i in 0..=5 {
+            let a = (start + i as f32 * 18.0).to_radians();
+            pts.push(cc + vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    pts.into_iter().map(|q| rotp(r.center(), q, ang)).collect()
+}
+
+fn outline(pa: &egui::Painter, r: Rect, rot: f32, stroke: Stroke) {
+    if rot == 0.0 {
+        pa.rect_stroke(r.expand(3.0), cr(8), stroke, StrokeKind::Outside);
+    } else {
+        pa.add(Shape::closed_line(turned(r.expand(3.0), 8.0, rot.to_radians()), stroke));
+    }
+}
+
+fn draw_link(pa: &egui::Painter, path: &[Pos2], dashed: bool, hot: bool, base: Color32) {
+    let col = if hot { TEXT } else { base };
+    let stroke = Stroke::new(if hot { 2.0 } else { 1.5 }, col);
+    if dashed {
+        pa.extend(Shape::dashed_line(path, stroke, 8.0, 5.0));
+    } else {
+        pa.add(Shape::line(path.to_vec(), stroke));
+    }
+    let n = path.len();
+    let p1 = path[n - 1];
+    let back = path.iter().rev().skip(1).find(|q| q.distance(p1) > 2.0).copied().unwrap_or(path[0]);
+    let dir = (p1 - back).normalized();
+    let nn = vec2(-dir.y, dir.x);
+    let s = 9.0;
+    pa.add(Shape::convex_polygon(vec![p1, p1 - dir * s + nn * s * 0.5, p1 - dir * s - nn * s * 0.5], col, Stroke::NONE));
+}
+
+/// Paint items in order. Turned items rotate around their center; images can be mirrored.
+fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item], media: &mut Media, full: Rect, editing_id: Option<u64>, animate: bool, light: bool) {
+    // ink for text and section frames: dark on light boards
+    let ink = if light { Color32::from_rgb(0x1e, 0x1e, 0x22) } else { TEXT };
+    for it in order {
+        let r = v.rect(it);
+        let ang = if it.kind == ItemKind::Section { 0.0 } else { it.rot.to_radians() };
+        let reach = if ang != 0.0 { Rect::from_center_size(r.center(), vec2(r.size().length(), r.size().length())) } else { r };
+        if !reach.intersects(full) {
+            continue;
+        }
+        let pop = if animate { crate::anim::value_from(ctx, egui::Id::new(("item-in", it.id)), 0.0, 1.0, crate::anim::MED) } else { 1.0 };
+        let r = Rect::from_center_size(r.center(), r.size() * (0.92 + 0.08 * pop));
+        let c = r.center();
+        let z = v.zoom;
+        let editing = editing_id == Some(it.id);
+        let text_at = |pos: Pos2, g: std::sync::Arc<egui::Galley>, col: Color32| {
+            if ang == 0.0 {
+                pa.galley(pos, g, col);
+            } else {
+                pa.add(egui::epaint::TextShape::new(rotp(c, pos, ang), g, col).with_angle(ang));
+            }
+        };
+        match it.kind {
+            ItemKind::Section => {
+                pa.rect_filled(r, cr(12), if light { Color32::from_black_alpha(8) } else { Color32::from_white_alpha(4) });
+                pa.rect_stroke(r, cr(12), Stroke::new(1.0, if light { Color32::from_black_alpha(40) } else { HAIR_STRONG }), StrokeKind::Inside);
+                if !editing {
+                    let g = pa.layout_no_wrap(if it.text.is_empty() { crate::i18n::tr("Section").into() } else { it.text.clone() }, fm((14.0 * z).clamp(9.0, 40.0)), TEXT2);
+                    let tag = Rect::from_min_size(r.min + vec2(0.0, -g.size().y - 10.0), g.size() + vec2(16.0, 8.0));
+                    pa.rect_filled(tag, cr(6), RAISED);
+                    pa.galley(tag.min + vec2(8.0, 4.0), g, TEXT2);
+                }
+            }
+            ItemKind::Sticky => {
+                if ang == 0.0 {
+                    pa.rect_filled(r.translate(vec2(0.0, 4.0 * z)), cr(6), Color32::from_black_alpha(70));
+                    pa.rect_filled(r, cr(6), sticky_fill(it.color));
+                } else {
+                    let shadow: Vec<Pos2> = turned(r, 6.0 * z, ang).into_iter().map(|p| p + vec2(0.0, 4.0 * z)).collect();
+                    pa.add(Shape::convex_polygon(shadow, Color32::from_black_alpha(70), Stroke::NONE));
+                    pa.add(Shape::convex_polygon(turned(r, 6.0 * z, ang), sticky_fill(it.color), Stroke::NONE));
+                }
+                if !editing {
+                    let g = pa.layout(it.text.clone(), f((17.0 * z).max(4.0)), Color32::from_rgb(28, 24, 20), (r.width() - 32.0 * z).max(4.0));
+                    if ang == 0.0 {
+                        pa.with_clip_rect(r.intersect(full)).galley(r.min + vec2(16.0, 16.0) * z, g, TEXT);
+                    } else {
+                        text_at(r.min + vec2(16.0, 16.0) * z, g, TEXT);
+                    }
+                }
+            }
+            ItemKind::Text => {
+                if !editing {
+                    let text = if it.text.is_empty() { crate::i18n::tr("Text").to_string() } else { it.text.clone() };
+                    let g = pa.layout(text, fm((26.0 * z).max(4.0)), if it.text.is_empty() { MUTED } else { ink }, r.width().max(4.0));
+                    text_at(r.min, g, ink);
+                }
+            }
+            ItemKind::Rect | ItemKind::Ellipse => {
+                let col = clip(it.color);
+                if it.kind == ItemKind::Rect {
+                    if ang == 0.0 {
+                        pa.rect_filled(r, cr(10), dim(col, 0.18));
+                        pa.rect_stroke(r, cr(10), Stroke::new(2.0, col), StrokeKind::Inside);
+                    } else {
+                        let pts = turned(r.shrink(1.0), 10.0 * z, ang);
+                        pa.add(Shape::convex_polygon(pts.clone(), dim(col, 0.18), Stroke::NONE));
+                        pa.add(Shape::closed_line(pts, Stroke::new(2.0, col)));
+                    }
+                } else if ang == 0.0 {
+                    pa.add(Shape::ellipse_filled(r.center(), r.size() / 2.0, dim(col, 0.18)));
+                    pa.add(Shape::ellipse_stroke(r.center(), r.size() / 2.0, Stroke::new(2.0, col)));
+                } else {
+                    let pts: Vec<Pos2> = (0..64)
+                        .map(|i| {
+                            let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                            rotp(c, c + vec2(a.cos() * r.width() / 2.0, a.sin() * r.height() / 2.0), ang)
+                        })
+                        .collect();
+                    pa.add(Shape::convex_polygon(pts.clone(), dim(col, 0.18), Stroke::NONE));
+                    pa.add(Shape::closed_line(pts, Stroke::new(2.0, col)));
+                }
+                if !editing && !it.text.is_empty() {
+                    let mut job = egui::text::LayoutJob::simple(it.text.clone(), f((16.0 * z).max(4.0)), ink, (r.width() - 24.0 * z).max(4.0));
+                    job.halign = egui::Align::Center;
+                    let g = pa.layout_job(job);
+                    let h = g.size().y;
+                    text_at(pos2(c.x, c.y - h / 2.0), g, ink);
+                }
+            }
+            ItemKind::Image => {
+                if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ctx, n)) {
+                    let (dst, uv) = fit_rect(r, tex.size_vec2(), true);
+                    if ang == 0.0 && !it.flip_x && !it.flip_y {
+                        pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, cr(6), Color32::WHITE).with_texture(tex.id(), uv)));
+                    } else {
+                        let (u0, u1) = if it.flip_x { (uv.max.x, uv.min.x) } else { (uv.min.x, uv.max.x) };
+                        let (v0, v1) = if it.flip_y { (uv.max.y, uv.min.y) } else { (uv.min.y, uv.max.y) };
+                        let mut mesh = egui::Mesh::with_texture(tex.id());
+                        for (p, t) in [(dst.left_top(), pos2(u0, v0)), (dst.right_top(), pos2(u1, v0)), (dst.right_bottom(), pos2(u1, v1)), (dst.left_bottom(), pos2(u0, v1))] {
+                            mesh.vertices.push(egui::epaint::Vertex { pos: rotp(c, p, ang), uv: t, color: Color32::WHITE });
+                        }
+                        mesh.add_triangle(0, 1, 2);
+                        mesh.add_triangle(0, 2, 3);
+                        pa.add(Shape::mesh(mesh));
+                    }
+                } else if ang == 0.0 {
+                    pa.rect_filled(r, cr(6), RAISED);
+                } else {
+                    pa.add(Shape::convex_polygon(turned(r, 6.0, ang), RAISED, Stroke::NONE));
+                }
+            }
+        }
+    }
+}
+
+/// A read-only view of a board, for reference windows.
+pub fn paint_board(ui: &Ui, rect: Rect, b: &IdeaBoard, media: &mut Media, zoom: f32, pan: [f32; 2]) {
+    let pa = ui.painter_at(rect);
+    let v = View { center: rect.center(), pan: Vec2::from(pan), zoom };
+    pa.extend(backdrop_shapes(&v, b, rect));
+    let mut order: Vec<&Item> = b.items.iter().filter(|i| i.kind == ItemKind::Section).collect();
+    order.extend(b.items.iter().filter(|i| i.kind != ItemKind::Section));
+    draw_items(&pa, ui.ctx(), &v, &order, media, rect, None, false, b.bg.is_some_and(|c| luma(c) > 140.0));
+    for l in &b.links {
+        let (Some(a), Some(bb)) = (b.items.iter().find(|i| i.id == l.from), b.items.iter().find(|i| i.id == l.to)) else { continue };
+        draw_link(&pa, &link_path(v.rect(a), v.rect(bb), l.style), l.dashed, false, link_color(b));
+    }
+}
+
+/// Zoom and pan that fit every item into `area`.
+pub fn fit_view(b: &IdeaBoard, area: Rect) -> (f32, [f32; 2]) {
+    let mut t = b.clone();
+    fit(&mut t, area);
+    (t.zoom, t.pan)
 }
 
 fn fit(b: &mut IdeaBoard, full: Rect) {

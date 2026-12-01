@@ -105,6 +105,7 @@ impl Palette {
             (Page::Queue, ph::KANBAN),
             (Page::Calendar, ph::CALENDAR_BLANK),
             (Page::Todo, ph::LIST_CHECKS),
+            (Page::Plans, ph::FLAG_BANNER),
             (Page::Storyboard, ph::FILM_STRIP),
             (Page::Design, ph::PRESENTATION),
             (Page::Idea, ph::LIGHTBULB),

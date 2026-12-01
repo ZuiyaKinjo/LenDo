@@ -9,6 +9,7 @@ mod i18n;
 mod media;
 mod menu;
 mod overlay;
+mod refs;
 mod pages;
 mod theme;
 mod updater;
@@ -27,6 +28,7 @@ pub enum Page {
     Queue,
     Calendar,
     Todo,
+    Plans,
     Storyboard,
     Design,
     Idea,
@@ -43,6 +45,7 @@ impl Page {
             Page::Queue => ph::KANBAN,
             Page::Calendar => ph::CALENDAR_BLANK,
             Page::Todo => ph::LIST_CHECKS,
+            Page::Plans => ph::FLAG_BANNER,
             Page::Storyboard => ph::FILM_STRIP,
             Page::Design => ph::PRESENTATION,
             Page::Idea => ph::LIGHTBULB,
@@ -58,6 +61,7 @@ impl Page {
             Page::Queue => crate::i18n::tr("Queue"),
             Page::Calendar => crate::i18n::tr("Calendar"),
             Page::Todo => crate::i18n::tr("To do"),
+            Page::Plans => crate::i18n::tr("Plans"),
             Page::Storyboard => crate::i18n::tr("Storyboard"),
             Page::Design => crate::i18n::tr("Design"),
             Page::Idea => crate::i18n::tr("Idea board"),
@@ -78,6 +82,8 @@ pub struct Nav {
     pub open_deck: Option<u64>,
     pub open_board: Option<u64>,
     pub open_client: Option<u64>,
+    /// open a reference window: kind, document, where on screen
+    pub pop_ref: Option<(u8, u64, Option<egui::Pos2>)>,
 }
 
 struct App {
@@ -90,6 +96,7 @@ struct App {
     design: pages::design::State,
     idea: pages::idea::State,
     todo: pages::todo::State,
+    plans: pages::plans::State,
     clients: pages::clients::State,
     cal: pages::calendar::State,
     earn: pages::earnings::State,
@@ -128,6 +135,7 @@ impl App {
             design: Default::default(),
             idea: Default::default(),
             todo: Default::default(),
+            plans: Default::default(),
             clients: Default::default(),
             cal: Default::default(),
             earn: Default::default(),
@@ -161,6 +169,7 @@ impl App {
                 Page::Queue,
                 Page::Calendar,
                 Page::Todo,
+                Page::Plans,
                 Page::Storyboard,
                 Page::Design,
                 Page::Idea,
@@ -291,7 +300,7 @@ impl App {
         }
 
         let groups: [(&str, &[Page]); 3] = [
-            (crate::i18n::tr("Workspace"), &[Page::Home, Page::Queue, Page::Calendar, Page::Todo]),
+            (crate::i18n::tr("Workspace"), &[Page::Home, Page::Queue, Page::Calendar, Page::Todo, Page::Plans]),
             (crate::i18n::tr("Create"), &[Page::Storyboard, Page::Design, Page::Idea]),
             (crate::i18n::tr("Business"), &[Page::Clients, Page::Earnings, Page::Library]),
         ];
@@ -377,6 +386,7 @@ impl App {
         let count = match p {
             Page::Queue => self.db.projects.iter().filter(|x| x.status.active()).count(),
             Page::Todo => self.db.todos.iter().filter(|t| !t.done).count(),
+            Page::Plans => self.db.plans.iter().filter(|p| p.status == 0).count(),
             _ => 0,
         };
         if count > 0 {
@@ -616,6 +626,7 @@ impl eframe::App for App {
                 Page::Queue => pages::queue::show(ui, &mut self.queue, db, &mut nav),
                 Page::Calendar => pages::calendar::show(ui, &mut self.cal, db, &mut nav),
                 Page::Todo => pages::todo::show(ui, &mut self.todo, db, &mut nav),
+                Page::Plans => pages::plans::show(ui, &mut self.plans, db, &mut nav),
                 Page::Storyboard => pages::storyboard::show(ui, &mut self.story, db, media, &mut nav),
                 Page::Design => pages::design::show(ui, &mut self.design, db, media, &mut nav),
                 Page::Idea => pages::idea::show(ui, &mut self.idea, db, media, &mut nav),
@@ -625,6 +636,13 @@ impl eframe::App for App {
                 Page::Settings => pages::settings::show(ui, &mut self.settings, db, media, &self.updater, &self.backdrop, &mut nav),
             }
         });
+        if !presenting {
+            self.backdrop.glassify(ctx, &theme);
+        }
+        refs::show(ctx, &mut self.db, &mut self.media, self.story.now(), &mut nav);
+        if let Some((kind, doc, at)) = nav.pop_ref.take() {
+            refs::open(ctx, &mut self.db, kind, doc, at);
+        }
         self.palette.show(ctx, &self.db, &mut nav);
         self.apply_nav(nav);
         overlay::show_notices(ctx);

@@ -516,3 +516,90 @@ Tomorrow	พรุ่งนี้
 Next week	สัปดาห์หน้า
 Priority	ความสำคัญ
 Task deleted · Ctrl+Z brings it back	ลบงานแล้ว · กด Ctrl+Z เพื่อเอาคืน
+Plans	แผน
+Open as a reference window that stays on top. Drag it out to place it	เปิดเป็นหน้าต่างอ้างอิงที่อยู่บนสุด ลากออกไปเพื่อวางตำแหน่ง
+Reference window opened	เปิดหน้าต่างอ้างอิงแล้ว
+Open in LenDo	เปิดใน LenDo
+Always show the bar	แสดงแถบตลอด
+Hide the bar until you point at the window	ซ่อนแถบจนกว่าจะชี้ที่หน้าต่าง
+Pinned on top of other windows	ปักไว้บนสุดของหน้าต่างอื่น
+Pin on top of other windows	ปักไว้บนสุดของหน้าต่างอื่น
+Next slide	สไลด์ถัดไป
+Previous slide	สไลด์ก่อนหน้า
+No shots yet	ยังไม่มีช็อต
+Money in and out, month by month	เงินเข้าและออก รายเดือน
+This month	เดือนนี้
+Earned	รายรับ
+{} over the budget	เกินงบ {}
+{} of {} budget	ใช้ไป {} ของงบ {}
+{} purchases	{} รายการ
+Spent	รายจ่าย
+Earned and spent in {}	รายรับและรายจ่ายปี {}
+Year so far: earned {} · spent {}	ทั้งปีถึงตอนนี้: รับ {} · จ่าย {}
+Where it went	จ่ายไปกับอะไร
+Nothing spent this month	เดือนนี้ยังไม่ได้จ่ายอะไร
+Monthly budget	งบต่อเดือน
+{} over	เกิน {}
+{} left to spend	ใช้ได้อีก {}
+Set a budget to see how much is left to spend	ตั้งงบเพื่อดูว่าใช้ได้อีกเท่าไร
+No payments this month	เดือนนี้ยังไม่มีเงินเข้า
+due {}	ส่ง {}
+Spending	รายจ่าย
+What did you buy	ซื้ออะไรมา
+Purchase added	เพิ่มรายการแล้ว
+Nothing bought this month. Add gear, software, assets or bills above	เดือนนี้ยังไม่ได้ซื้ออะไร เพิ่มอุปกรณ์ ซอฟต์แวร์ แอสเซ็ต หรือบิลได้ด้านบน
+Bought again today	ซื้ออีกครั้งวันนี้
+Purchase deleted · Ctrl+Z brings it back	ลบรายการแล้ว · กด Ctrl+Z เพื่อเอาคืน
+Double-click or right-click a purchase to change it	ดับเบิลคลิกหรือคลิกขวาที่รายการเพื่อแก้ไข
+Software	ซอฟต์แวร์
+Gear	อุปกรณ์
+Bills	บิล
+Food	อาหาร
+Transport	เดินทาง
+Fun	บันเทิง
+Rotate 90° right	หมุนขวา 90°
+Rotate 90° left	หมุนซ้าย 90°
+Straighten	ตั้งตรง
+Flip horizontal	พลิกแนวนอน
+Flip vertical	พลิกแนวตั้ง
+Drag to rotate, Shift snaps to 15°	ลากเพื่อหมุน กด Shift เพื่อล็อกทีละ 15°
+Follow theme	ตามธีม
+Grid	ตาราง
+Dots	จุด
+Lines	เส้น
+Paused	พักไว้
+Active	กำลังทำ
+{} active · {} done	กำลังทำ {} · เสร็จ {}
+New plan	แผนใหม่
+Untitled plan	แผนไม่มีชื่อ
+No plans yet	ยังไม่มีแผน
+Break a bigger goal into steps: a channel relaunch, a showreel, learning a new tool	แบ่งเป้าหมายใหญ่เป็นขั้นตอน เช่น รีแบรนด์ช่อง ทำโชว์รีล หรือเรียนโปรแกรมใหม่
+Nothing finished yet	ยังไม่มีแผนที่เสร็จ
+Everything here is done	ทุกอย่างเสร็จแล้ว
+{} of {} steps	{} จาก {} ขั้น
+by {}	ภายใน {}
+Back to active	กลับมาทำต่อ
+Pause	พักไว้
+Delete plan	ลบแผน
+Plan deleted · Ctrl+Z brings it back	ลบแผนแล้ว · กด Ctrl+Z เพื่อเอาคืน
+Plan name	ชื่อแผน
+Target	เป้าหมาย
+{} of {} steps done	เสร็จ {} จาก {} ขั้น
+Finished	เสร็จแล้ว
+{} days past the target	เลยกำหนด {} วัน
+{} days left	เหลือ {} วัน
+Steps	ขั้นตอน
+Send to To do	ส่งไปที่สิ่งที่ต้องทำ
+Delete step	ลบขั้นตอน
+Added to To do	เพิ่มในสิ่งที่ต้องทำแล้ว
+Add a step, press Enter	เพิ่มขั้นตอน แล้วกด Enter
+Why this matters, links, what done looks like	ทำไมถึงสำคัญ ลิงก์ และแบบไหนถึงเรียกว่าเสร็จ
+Every step is done	ทุกขั้นตอนเสร็จแล้ว
+Mark the plan as done	ทำเครื่องหมายว่าแผนเสร็จ
+Plan done	แผนเสร็จแล้ว
+Background blur	เบลอพื้นหลัง
+Box blur	เบลอกล่อง
+Boxes	กล่อง
+How much of the graphite page covers the background	พื้นหน้าสีเทาเข้มบังพื้นหลังมากแค่ไหน
+Opacity of cards, panels and toolbars. Over an image, what shows through them is blurred by Box blur.	ความทึบของการ์ด แผง และแถบเครื่องมือ ถ้าพื้นหลังเป็นรูป สิ่งที่มองทะลุจะเบลอตามค่า เบลอกล่อง
+Left this month	คงเหลือเดือนนี้
