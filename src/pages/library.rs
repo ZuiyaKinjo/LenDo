@@ -117,6 +117,23 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, _nav: &mut Nav) {
                     open_target(&it.target);
                 }
             }
+            let (iid, target) = (it.id, it.target.clone());
+            crate::menu::context(ui, r, ("lib-row", iid), |m| {
+                if !target.is_empty() && crate::menu::item(m, if is_url { ph::ARROW_SQUARE_OUT } else { ph::FOLDER_OPEN }, crate::i18n::tr("Open")) {
+                    open_target(&target);
+                }
+                if !target.is_empty() && crate::menu::item(m, ph::CLIPBOARD_TEXT, crate::i18n::tr("Copy link")) {
+                    m.ctx().copy_text(target.clone());
+                    crate::overlay::notify(m.ctx(), ph::COPY, crate::i18n::tr("Copied"));
+                }
+                if crate::menu::item(m, ph::PENCIL_SIMPLE, crate::i18n::tr("Edit")) {
+                    st.editing = Some(iid);
+                }
+                crate::menu::separator(m);
+                if crate::menu::danger(m, ph::TRASH, crate::i18n::tr("Delete")) {
+                    remove = Some(iid);
+                }
+            });
         }
         if shown == 0 {
             ui.add_space(40.0);

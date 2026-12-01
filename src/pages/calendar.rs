@@ -108,14 +108,14 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
             }
             if day == t {
                 // the playhead marks today
-                pa.line_segment([pos2(r.left() + 1.0, r.top() + 1.0), pos2(r.right() - 1.0, r.top() + 1.0)], Stroke::new(2.0, ACCENT));
+                pa.line_segment([pos2(r.left() + 1.0, r.top() + 1.0), pos2(r.right() - 1.0, r.top() + 1.0)], Stroke::new(2.0, accent()));
             }
             pa.text(
                 pos2(r.left() + 10.0, r.top() + 16.0),
                 Align2::LEFT_CENTER,
                 day.day().to_string(),
                 mono(12.0),
-                if day == t { ACCENT } else if inside { TEXT } else { dim(MUTED, 0.6) },
+                if day == t { accent() } else if inside { TEXT } else { dim(MUTED, 0.6) },
             );
             // chips
             let list = entries(db, day);
@@ -164,8 +164,26 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
         }
         let mut del_event = None;
         let mut toggle_todo = None;
-        for e in &list {
+        let mut open_proj = None;
+        for (k, e) in list.iter().enumerate() {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+            crate::menu::context(ui, r, ("cal-entry", st.day, k), |m| match e {
+                Entry::Deadline(id, ..) => {
+                    if crate::menu::item(m, ph::KANBAN, crate::i18n::tr("Open project")) {
+                        open_proj = Some(*id);
+                    }
+                }
+                Entry::Event(id, ..) => {
+                    if crate::menu::danger(m, ph::TRASH, crate::i18n::tr("Delete event")) {
+                        del_event = Some(*id);
+                    }
+                }
+                Entry::Todo(id, _, done) => {
+                    if crate::menu::item(m, if *done { ph::ARROW_COUNTER_CLOCKWISE } else { ph::CHECK }, if *done { crate::i18n::tr("Mark as not done") } else { crate::i18n::tr("Mark as done") }) {
+                        toggle_todo = Some(*id);
+                    }
+                }
+            });
             if resp.hovered() {
                 ui.painter().rect_filled(r, cr(8), RAISED);
             }
@@ -205,6 +223,10 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
         }
         if let Some(id) = del_event {
             db.events.retain(|e| e.id != id);
+            crate::overlay::notify(ui.ctx(), ph::TRASH, crate::i18n::tr("Event deleted · Ctrl+Z brings it back"));
+        }
+        if let Some(id) = open_proj {
+            nav.open_project = Some(id);
         }
         if let Some(id) = toggle_todo {
             if let Some(x) = db.todos.iter_mut().find(|x| x.id == id) {

@@ -562,6 +562,15 @@ fn keys(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ClipOp {
+    Color(u8),
+    Split,
+    Duplicate,
+    Seek,
+    Delete,
+}
+
 fn clip_at(sb: &Storyboard, track: usize, t: f32) -> Option<&Clip> {
     sb.clips.iter().filter(|c| c.track == track && t >= c.start && t < c.start + c.dur).max_by(|a, b| a.start.total_cmp(&b.start))
 }
@@ -952,7 +961,7 @@ fn snap_time(sb: &Storyboard, t: f32, zoom: f32, skip: u64, playhead: f32, snap:
 
 fn timeline(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Media) {
     let outer = ui.max_rect();
-    ui.painter().rect_filled(outer, 0.0, BG_DEEP);
+    ui.painter().rect_filled(outer, 0.0, side_bg());
     ui.painter().line_segment([outer.left_top(), outer.right_top()], Stroke::new(1.0, HAIR));
 
     // toolbar
@@ -1030,7 +1039,7 @@ fn timeline(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Me
         let resp = ui.interact(r, ui.id().with(("lh", i)), Sense::click());
         if st.layer == i {
             ui.painter().rect_filled(r.shrink2(vec2(6.0, 3.0)), cr(6), RAISED);
-            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 8.0), vec2(2.0, h - 16.0)), cr(1), ACCENT);
+            ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 8.0), vec2(2.0, h - 16.0)), cr(1), accent());
         } else if resp.hovered() {
             ui.painter().rect_filled(r.shrink2(vec2(6.0, 3.0)), cr(6), CARD);
         }
@@ -1184,6 +1193,7 @@ fn timeline(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Me
 
         let mut clicked_clip = None;
         let mut new_drag: Option<DragOp> = None;
+        let mut clip_op: Option<(u64, ClipOp)> = None;
         let clips: Vec<Clip> = db.storyboards[idx].clips.clone();
         let layers: Vec<Layer> = db.storyboards[idx].layers.clone();
         for c in &clips {
@@ -1273,12 +1283,76 @@ fn timeline(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Me
             }
             let sel_k = crate::anim::flag(ui.ctx(), egui::Id::new(("clip-sel", c.id)), sel, crate::anim::FAST);
             if sel_k > 0.01 {
-                pa.rect_stroke(r, cr(rad), Stroke::new(1.5, dim(ACCENT, sel_k)), StrokeKind::Inside);
+                pa.rect_stroke(r, cr(rad), Stroke::new(1.5, dim(accent(), sel_k)), StrokeKind::Inside);
             } else if resp.hovered() {
                 pa.rect_stroke(r, cr(rad), Stroke::new(1.0, Color32::from_white_alpha(50)), StrokeKind::Inside);
             }
             if resp.drag_stopped() {
                 st.drag = None;
+            }
+            let (cid, ccol) = (c.id, c.color);
+            let can_split = st.playhead > c.start + 0.05 && st.playhead < c.start + c.dur - 0.05;
+            crate::menu::context(ui, r, ("sb-clip", cid), |m| {
+                if let Some(col) = crate::menu::swatches(m, ccol) {
+                    clip_op = Some((cid, ClipOp::Color(col)));
+                }
+                crate::menu::separator(m);
+                if can_split && crate::menu::item(m, ph::SCISSORS, tr("Split at playhead")) {
+                    clip_op = Some((cid, ClipOp::Split));
+                }
+                if crate::menu::item_key(m, ph::COPY, tr("Duplicate"), "Ctrl+D") {
+                    clip_op = Some((cid, ClipOp::Duplicate));
+                }
+                if crate::menu::item(m, ph::ARROW_LINE_LEFT, tr("Move playhead here")) {
+                    clip_op = Some((cid, ClipOp::Seek));
+                }
+                crate::menu::separator(m);
+                if crate::menu::danger(m, ph::TRASH, tr("Delete clip")) {
+                    clip_op = Some((cid, ClipOp::Delete));
+                }
+            });
+        }
+        if let Some((id, op)) = clip_op {
+            let sb = &mut db.storyboards[idx];
+            match op {
+                ClipOp::Color(col) => {
+                    if let Some(c) = sb.clips.iter_mut().find(|c| c.id == id) {
+                        c.color = col;
+                    }
+                }
+                ClipOp::Split => {
+                    if let Some(c) = sb.clips.iter().find(|c| c.id == id).cloned() {
+                        let cut = st.playhead - c.start;
+                        if cut > 0.0 && cut < c.dur {
+                            let nid = db.id();
+                            let sb = &mut db.storyboards[idx];
+                            if let Some(a) = sb.clips.iter_mut().find(|x| x.id == id) {
+                                a.dur = cut;
+                            }
+                            sb.clips.push(Clip { id: nid, start: c.start + cut, dur: c.dur - cut, src_in: c.src_in + cut, ..c });
+                            st.selected = Some(nid);
+                        }
+                    }
+                }
+                ClipOp::Duplicate => {
+                    if let Some(c) = sb.clips.iter().find(|c| c.id == id).cloned() {
+                        let nid = db.id();
+                        db.storyboards[idx].clips.push(Clip { id: nid, start: c.start + c.dur, ..c });
+                        st.selected = Some(nid);
+                    }
+                }
+                ClipOp::Seek => {
+                    if let Some(c) = sb.clips.iter().find(|c| c.id == id) {
+                        st.playhead = c.start;
+                    }
+                }
+                ClipOp::Delete => {
+                    sb.clips.retain(|c| c.id != id);
+                    if st.selected == Some(id) {
+                        st.selected = None;
+                    }
+                    crate::overlay::notify(ui.ctx(), ph::TRASH, tr("Clip deleted. Ctrl+Z brings it back"));
+                }
             }
         }
         if let Some(d) = new_drag {

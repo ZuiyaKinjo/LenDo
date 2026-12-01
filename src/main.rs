@@ -2,10 +2,12 @@
 
 mod anim;
 mod audio;
+mod backdrop;
 mod clip;
 mod data;
 mod i18n;
 mod media;
+mod menu;
 mod overlay;
 mod pages;
 mod theme;
@@ -107,6 +109,8 @@ struct App {
     redo: Vec<Db>,
     snap: Db,
     snap_hash: u64,
+    backdrop: backdrop::Backdrop,
+    logo: Option<egui::TextureHandle>,
 }
 
 impl App {
@@ -141,6 +145,12 @@ impl App {
             redo: vec![],
             snap: Db::default(),
             snap_hash: 0,
+            backdrop: Default::default(),
+            logo: image::load_from_memory(include_bytes!("../assets/logo.png")).ok().map(|i| {
+                let i = i.to_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
+                cc.egui_ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR)
+            }),
         };
         app.touch_docs();
         // `lendo --page queue` opens straight on a page
@@ -233,20 +243,24 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
         ui.add_space(20.0);
-        // wordmark with a flat playhead mark
+        // the LEN-DO wordmark; clicking it goes home
         ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            ui.painter().rect_filled(r, cr(6), TEXT);
-            let x = r.center().x;
-            ui.painter().line_segment([egui::pos2(x, r.top() + 9.0), egui::pos2(x, r.bottom() - 5.0)], Stroke::new(2.0, BG_DEEP));
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![egui::pos2(x - 4.0, r.top() + 5.0), egui::pos2(x + 4.0, r.top() + 5.0), egui::pos2(x, r.top() + 10.0)],
-                ACCENT,
-                Stroke::NONE,
-            ));
-            ui.add_space(2.0);
-            ui.label(RichText::new("LenDo").font(fm(17.0)).color(TEXT));
+            ui.add_space(20.0);
+            match &self.logo {
+                Some(tex) => {
+                    let h = 24.0;
+                    let size = vec2(tex.size_vec2().x / tex.size_vec2().y * h, h);
+                    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+                    let k = anim::flag(ui.ctx(), resp.id, resp.hovered(), anim::FAST);
+                    ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE.gamma_multiply(0.88 + 0.12 * k));
+                    if resp.on_hover_text(i18n::tr("Overview")).clicked() {
+                        nav.goto = Some(Page::Home);
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("LenDo").font(fm(17.0)).color(TEXT));
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(12.0);
                 overlay::quick_settings(ui, &mut self.db, nav);
@@ -323,16 +337,16 @@ impl App {
         let w = ui.available_width() - 24.0;
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            egui::Frame::NONE.fill(CARD).stroke(Stroke::new(1.0, dim(ACCENT, 0.5))).corner_radius(cr(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
+            egui::Frame::NONE.fill(CARD).stroke(Stroke::new(1.0, dim(accent(), 0.5))).corner_radius(cr(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.set_width(w - 24.0);
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(ph::ARROW_CIRCLE_UP).font(f(16.0)).color(ACCENT));
+                        ui.label(RichText::new(ph::ARROW_CIRCLE_UP).font(f(16.0)).color(accent()));
                         ui.label(RichText::new(title).font(fm(13.0)).color(TEXT));
                     });
                     ui.label(RichText::new(sub).font(f(12.0)).color(TEXT2));
                     match progress {
-                        Some(p) => progress_bar(ui, w - 24.0, p, ACCENT),
+                        Some(p) => progress_bar(ui, w - 24.0, p, accent()),
                         None => {
                             ui.add_space(4.0);
                             if primary_button(ui, ph::DOWNLOAD_SIMPLE, i18n::tr("Update")).clicked() {
@@ -553,6 +567,13 @@ impl eframe::App for App {
             anim::bump_visit(ctx);
         }
         let presenting = self.page == Page::Design && self.design.presenting();
+        let theme = self.db.settings.theme.clone();
+        if theme::set_theme(theme.accent, theme.cover) {
+            theme::refresh_accent(ctx);
+        }
+        if !presenting {
+            self.backdrop.paint(ctx, &theme);
+        }
         let mut nav = Nav::default();
         self.shortcuts(ctx, &mut nav);
 
@@ -560,7 +581,7 @@ impl eframe::App for App {
             egui::SidePanel::left("nav")
                 .exact_width(248.0)
                 .resizable(false)
-                .frame(egui::Frame::NONE.fill(BG_DEEP).stroke(Stroke::new(1.0, HAIR)))
+                .frame(egui::Frame::NONE.fill(side_bg()).stroke(Stroke::new(1.0, HAIR)))
                 .show(ctx, |ui| self.sidebar(ui, &mut nav));
         }
 
@@ -579,7 +600,7 @@ impl eframe::App for App {
 
         let full_bleed = matches!(self.page, Page::Idea | Page::Storyboard | Page::Design);
         let margin = if full_bleed { Margin::same(0) } else { Margin::symmetric(32, 28) };
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(margin)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(if presenting { BG } else { page_bg() }).inner_margin(margin)).show(ctx, |ui| {
             // each page fades and rises in
             let t = anim::since(ctx, egui::Id::new("page-enter"), self.page as u64, 0.0, anim::MED + 0.04);
             if t < 1.0 {
@@ -601,7 +622,7 @@ impl eframe::App for App {
                 Page::Clients => pages::clients::show(ui, &mut self.clients, db, media, &mut nav),
                 Page::Earnings => pages::earnings::show(ui, &mut self.earn, db, &mut nav),
                 Page::Library => pages::library::show(ui, &mut self.lib, db, &mut nav),
-                Page::Settings => pages::settings::show(ui, &mut self.settings, db, &self.updater, &mut nav),
+                Page::Settings => pages::settings::show(ui, &mut self.settings, db, media, &self.updater, &self.backdrop, &mut nav),
             }
         });
         self.palette.show(ctx, &self.db, &mut nav);

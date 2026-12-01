@@ -33,7 +33,7 @@ pub struct State {
 pub fn priority_color(p: u8) -> egui::Color32 {
     match p {
         3 => NEG,
-        2 => ACCENT,
+        2 => accent(),
         1 => CLIP[0],
         _ => MUTED,
     }
@@ -137,6 +137,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
 
         let titles: Vec<(u64, String, u8)> = db.projects.iter().map(|p| (p.id, p.title.clone(), p.color)).collect();
         let mut remove: Option<u64> = None;
+        let mut duplicate: Option<u64> = None;
         let list_top = ui.cursor().top();
         let mut any = false;
         for (gname, items, is_done) in groups {
@@ -166,7 +167,10 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
                 let rel = anim::value(ui.ctx(), rid, slot.top() - list_top, anim::SLOW);
                 let appear = anim::value_from(ui.ctx(), rid.with("in"), 0.0, 1.0, anim::MED);
                 let row_rect = Rect::from_min_size(pos2(slot.left(), list_top + rel + (1.0 - appear) * 6.0), slot.size());
-                let hover = anim::flag(ui.ctx(), rid.with("hover"), row_resp.hovered() || editing, anim::FAST);
+                // the pointer test covers the row and everything on it, so the trash button
+                // does not take the hover away from its own row
+                let inside = ui.rect_contains_pointer(row_rect) || row_resp.hovered();
+                let hover = anim::flag(ui.ctx(), rid.with("hover"), inside || editing, anim::FAST);
                 if hover > 0.01 {
                     ui.painter().rect_filled(row_rect, cr(8), dim(CARD, hover));
                 }
@@ -193,9 +197,14 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
                     }
                 }
                 rui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if (row_resp.hovered() || editing) && icon_button(ui, ph::TRASH, tr("Delete")).clicked() {
+                    // always laid out, only faded, so nothing jumps under the pointer
+                    let k = anim::flag(ui.ctx(), rid.with("trash"), inside || editing, anim::FAST);
+                    let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                    tui.multiply_opacity(k);
+                    if icon_button(&mut tui, ph::TRASH, tr("Delete")).clicked() && k > 0.5 {
                         remove = Some(todo.id);
                     }
+                    ui.add_space(tui.min_rect().width() + 8.0);
                     if editing {
                         opt_date_field(ui, ("due", todo.id), &mut todo.due, monday);
                         let pr = [tr("None"), tr("Low"), tr("Medium"), tr("High")];
@@ -227,6 +236,52 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
                 if row_resp.double_clicked() {
                     st.editing = Some(todo.id);
                 }
+                let id = todo.id;
+                crate::menu::context(ui, row_rect, ("todo", id), |m| {
+                    if crate::menu::item(m, if todo.done { ph::ARROW_COUNTER_CLOCKWISE } else { ph::CHECK }, if todo.done { tr("Mark as not done") } else { tr("Mark as done") }) {
+                        todo.done = !todo.done;
+                        todo.done_on = if todo.done { Some(t) } else { None };
+                    }
+                    if crate::menu::item(m, ph::PENCIL_SIMPLE, tr("Edit")) {
+                        st.editing = Some(id);
+                    }
+                    if crate::menu::item(m, ph::COPY, tr("Duplicate")) {
+                        duplicate = Some(id);
+                    }
+                    crate::menu::separator(m);
+                    crate::menu::heading(m, tr("Due"));
+                    if crate::menu::item(m, ph::CALENDAR_DOT, tr("Today")) {
+                        todo.due = Some(t);
+                    }
+                    if crate::menu::item(m, ph::CALENDAR_PLUS, tr("Tomorrow")) {
+                        todo.due = Some(t + Duration::days(1));
+                    }
+                    if crate::menu::item(m, ph::CALENDAR_BLANK, tr("Next week")) {
+                        todo.due = Some(t + Duration::days(7));
+                    }
+                    if todo.due.is_some() && crate::menu::item(m, ph::CALENDAR_X, tr("No date")) {
+                        todo.due = None;
+                    }
+                    crate::menu::separator(m);
+                    crate::menu::heading(m, tr("Priority"));
+                    for (k, l) in [tr("High"), tr("Medium"), tr("Low"), tr("None")].iter().enumerate() {
+                        let pr = 3 - k as u8;
+                        let mark = if todo.priority == pr { ph::CHECK } else { ph::CIRCLE };
+                        if crate::menu::item(m, mark, l) {
+                            todo.priority = pr;
+                        }
+                    }
+                    if let Some(pid) = todo.project_id {
+                        crate::menu::separator(m);
+                        if crate::menu::item(m, ph::KANBAN, tr("Open project")) {
+                            nav.open_project = Some(pid);
+                        }
+                    }
+                    crate::menu::separator(m);
+                    if crate::menu::danger(m, ph::TRASH, tr("Delete")) {
+                        remove = Some(id);
+                    }
+                });
             }
             ui.add_space(20.0);
         }
@@ -239,6 +294,15 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
         }
         if let Some(id) = remove {
             db.todos.retain(|x| x.id != id);
+            crate::overlay::notify(ui.ctx(), ph::TRASH, tr("Task deleted · Ctrl+Z brings it back"));
+        }
+        if let Some(id) = duplicate {
+            if let Some(mut copy) = db.todos.iter().find(|x| x.id == id).cloned() {
+                copy.id = db.id();
+                copy.done = false;
+                copy.done_on = None;
+                db.todos.push(copy);
+            }
         }
         ui.add_space(16.0);
         ui.label(muted(tr("Double-click a task to edit its text, due date and priority")));

@@ -40,6 +40,12 @@ pub struct State {
     hide_strip: bool,
     hide_inspector: bool,
     confirm_delete: bool,
+    /// canvas zoom, 1 = the slide fits the stage
+    zoom: f32,
+    /// canvas offset in screen pixels
+    pan: egui::Vec2,
+    /// animated zoom: from (zoom, pan) to (zoom, pan)
+    zoom_to: Option<(f32, egui::Vec2, f32, egui::Vec2)>,
 }
 
 impl State {
@@ -48,6 +54,12 @@ impl State {
         self.slide = 0;
         self.selected = None;
         self.editing = None;
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
+    }
+    fn glide(&mut self, ctx: &egui::Context, zoom: f32, pan: egui::Vec2) {
+        self.zoom_to = Some((self.zoom.max(0.05), self.pan, zoom, pan));
+        crate::anim::mark(ctx, egui::Id::new("deck-zoom"));
     }
     pub fn presenting(&self) -> bool {
         self.present.is_some()
@@ -142,7 +154,7 @@ fn gallery_view(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media) {
         .collect();
     let templates = [
         Template { key: "blank", label: crate::i18n::tr("Blank"), icon: ph::PLUS, color: TEXT2 },
-        Template { key: "pitch", label: crate::i18n::tr("Concept pitch"), icon: ph::PRESENTATION, color: ACCENT },
+        Template { key: "pitch", label: crate::i18n::tr("Concept pitch"), icon: ph::PRESENTATION, color: accent() },
         Template { key: "mood", label: crate::i18n::tr("Mood board"), icon: ph::IMAGE, color: CLIP[4] },
         Template { key: "delivery", label: crate::i18n::tr("Delivery sheet"), icon: ph::FILE_ARROW_DOWN, color: CLIP[3] },
         Template { key: "rates", label: crate::i18n::tr("Rate card"), icon: ph::CURRENCY_DOLLAR, color: CLIP[2] },
@@ -395,9 +407,10 @@ fn add_image(st: &mut State, db: &mut Db, di: usize, media: &mut Media, ctx: &eg
 
 fn slide_strip(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media) {
     let r = ui.max_rect();
-    ui.painter().rect_filled(r, 0.0, BG_DEEP);
+    ui.painter().rect_filled(r, 0.0, side_bg());
     ui.painter().line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, HAIR));
     let mut move_op: Option<(usize, isize)> = None;
+    let mut slide_op: Option<(usize, SlideOp)> = None;
     egui::ScrollArea::vertical().id_salt("strip").auto_shrink(false).show(ui, |ui| {
         ui.add_space(8.0);
         let n = db.decks[di].slides.len();
@@ -408,20 +421,30 @@ fn slide_strip(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut 
             ui.painter().text(pos2(row.left() + 24.0, thumb.top() + 8.0), Align2::CENTER_CENTER, format!("{}", i + 1), mono(12.0), if st.slide == i { TEXT } else { MUTED });
             paint_slide(ui, thumb, &db.decks[di].slides[i], media, None);
             let sel = st.slide == i;
-            ui.painter().rect_stroke(thumb, cr(6), Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { ACCENT } else if resp.hovered() { HAIR_STRONG } else { HAIR }), StrokeKind::Outside);
+            ui.painter().rect_stroke(thumb, cr(6), Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { accent() } else if resp.hovered() { HAIR_STRONG } else { HAIR }), StrokeKind::Outside);
             if resp.clicked() {
                 st.slide = i;
                 st.selected = None;
                 st.editing = None;
             }
-            resp.context_menu(|ui| {
-                if ui.button(crate::i18n::tr("Move up")).clicked() {
-                    move_op = Some((i, -1));
-                    ui.close_menu();
+            crate::menu::context(ui, row, ("deck-slide", db.decks[di].slides[i].id), |m| {
+                if crate::menu::item(m, ph::COPY, tr("Duplicate slide")) {
+                    slide_op = Some((i, SlideOp::Duplicate));
                 }
-                if ui.button(crate::i18n::tr("Move down")).clicked() {
+                if i > 0 && crate::menu::item(m, ph::ARROW_UP, tr("Move up")) {
+                    move_op = Some((i, -1));
+                }
+                if i + 1 < n && crate::menu::item(m, ph::ARROW_DOWN, tr("Move down")) {
                     move_op = Some((i, 1));
-                    ui.close_menu();
+                }
+                if crate::menu::item(m, ph::PLAY, tr("Present from here")) {
+                    slide_op = Some((i, SlideOp::Present));
+                }
+                if n > 1 {
+                    crate::menu::separator(m);
+                    if crate::menu::danger(m, ph::TRASH, tr("Delete slide")) {
+                        slide_op = Some((i, SlideOp::Delete));
+                    }
                 }
             });
         }
@@ -470,6 +493,40 @@ fn slide_strip(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut 
             st.slide = j as usize;
         }
     }
+    match slide_op {
+        Some((i, SlideOp::Duplicate)) => {
+            let mut copy = db.decks[di].slides[i].clone();
+            copy.id = db.id();
+            for e in copy.elements.iter_mut() {
+                e.id = db.id();
+            }
+            db.decks[di].slides.insert(i + 1, copy);
+            st.slide = i + 1;
+            st.selected = None;
+        }
+        Some((i, SlideOp::Delete)) => {
+            if db.decks[di].slides.len() > 1 {
+                db.decks[di].slides.remove(i);
+                st.slide = st.slide.min(db.decks[di].slides.len() - 1);
+                st.selected = None;
+                crate::overlay::notify(ui.ctx(), ph::TRASH, tr("Slide deleted · Ctrl+Z brings it back"));
+            }
+        }
+        Some((i, SlideOp::Present)) => {
+            st.present = Some(i);
+            st.selected = None;
+            st.editing = None;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+        None => {}
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SlideOp {
+    Duplicate,
+    Delete,
+    Present,
 }
 
 /// Paint a slide into `rect`. `skip` hides the element being edited inline.
@@ -574,14 +631,92 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
 
     let stage = Rect::from_min_max(pos2(area.left(), tb.bottom() + 16.0), area.max);
     let w = stage.width().min(stage.height() * 16.0 / 9.0);
-    let rect = Rect::from_center_size(pos2(stage.center().x, stage.top() + w * 9.0 / 32.0), vec2(w, w * 9.0 / 16.0));
+    let fit_rect = Rect::from_center_size(pos2(stage.center().x, stage.top() + w * 9.0 / 32.0), vec2(w, w * 9.0 / 16.0));
+    if st.zoom <= 0.0 {
+        st.zoom = 1.0;
+    }
+    if let Some((z0, p0, z1, p1)) = st.zoom_to {
+        match crate::anim::from_mark(ui.ctx(), egui::Id::new("deck-zoom"), crate::anim::MED) {
+            Some(k) => {
+                st.zoom = z0 + (z1 - z0) * k;
+                st.pan = p0 + (p1 - p0) * k;
+            }
+            None => {
+                st.zoom = z1;
+                st.pan = p1;
+                st.zoom_to = None;
+            }
+        }
+    }
+    // Ctrl+wheel zooms at the pointer, the wheel pans once zoomed in, the middle button drags
+    {
+        let (zd, scroll, hover, middle, delta) = ui.ctx().input(|i| (i.zoom_delta(), i.smooth_scroll_delta, i.pointer.hover_pos(), i.pointer.middle_down(), i.pointer.delta()));
+        if let Some(p) = hover.filter(|p| stage.contains(*p) && !ui.ctx().is_pointer_over_area()) {
+            if zd != 1.0 {
+                let cur = Rect::from_center_size(fit_rect.center() + st.pan, fit_rect.size() * st.zoom);
+                let u = (p - cur.min) / cur.size();
+                let nz = (st.zoom * zd).clamp(0.25, 8.0);
+                let size = fit_rect.size() * nz;
+                let min = p - u * size;
+                st.pan = (min + size / 2.0) - fit_rect.center();
+                st.zoom = nz;
+                st.zoom_to = None;
+            } else if scroll != egui::Vec2::ZERO && st.zoom > 1.0 {
+                st.pan += scroll;
+            }
+            if middle {
+                st.pan += delta;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+        }
+        if st.zoom <= 1.0 + 1e-3 && st.zoom_to.is_none() && !middle {
+            // at fit or smaller there is nothing to pan to; drift back to the middle
+            st.pan = egui::Vec2::ZERO;
+        }
+    }
+    let rect = Rect::from_center_size(fit_rect.center() + st.pan, fit_rect.size() * st.zoom);
     let s = rect.width() / SW;
+    ui.set_clip_rect(stage.intersect(ui.clip_rect()));
 
     let bg = ui.interact(stage, ui.id().with("stage-bg"), Sense::click());
     if bg.clicked() {
         st.selected = None;
         st.editing = None;
     }
+    let menu_at = ui.ctx().input(|i| i.pointer.interact_pos()).map(|p| pos2((p.x - rect.left()) / s, (p.y - rect.top()) / s));
+    if ui.ctx().input(|i| i.pointer.secondary_clicked()) {
+        if let Some(p) = menu_at {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("deck-menu-at"), p));
+        }
+    }
+    crate::menu::context(ui, stage, "deck-stage", |m| {
+        let at: Pos2 = m.ctx().data(|d| d.get_temp(egui::Id::new("deck-menu-at"))).unwrap_or(pos2(SW / 2.0, SH / 2.0));
+        if crate::menu::item(m, ph::TEXT_T, tr("Text here")) {
+            let id = db.id();
+            db.decks[di].slides[st.slide].elements.push(Element { id, kind: ElKind::Text, x: at.x, y: at.y, w: 900.0, h: 100.0, text: tr("Text").into(), size: 64.0, ..Default::default() });
+            st.selected = Some(id);
+            st.editing = Some(id);
+        }
+        if crate::menu::item(m, ph::SQUARE, tr("Rectangle here")) {
+            let id = db.id();
+            db.decks[di].slides[st.slide].elements.push(Element { id, kind: ElKind::Rect, x: at.x - 300.0, y: at.y - 200.0, w: 600.0, h: 400.0, fill: arr(accent()), radius: 24.0, ..Default::default() });
+            st.selected = Some(id);
+        }
+        if let Some(e) = st.copied.clone() {
+            if crate::menu::item_key(m, ph::CLIPBOARD, tr("Paste here"), "Ctrl+V") {
+                let id = db.id();
+                db.decks[di].slides[st.slide].elements.push(Element { id, x: at.x - e.w / 2.0, y: at.y - e.h / 2.0, ..e });
+                st.selected = Some(id);
+            }
+        }
+        crate::menu::separator(m);
+        if crate::menu::item_key(m, ph::CORNERS_OUT, tr("Zoom to fit"), "Ctrl+0") {
+            st.glide(m.ctx(), 1.0, egui::Vec2::ZERO);
+        }
+        if crate::menu::item(m, ph::MAGNIFYING_GLASS_PLUS, tr("Zoom to 200%")) {
+            st.glide(m.ctx(), 2.0, egui::Vec2::ZERO);
+        }
+    });
 
     // shadow and slide
     ui.painter().rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), cr(4), Color32::from_black_alpha(60));
@@ -605,7 +740,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
         let r = to_screen(e).expand(if e.kind == ElKind::Line { 6.0 } else { 0.0 });
         let resp = ui.interact(r, ui.id().with(("el", e.id)), Sense::click_and_drag());
         if resp.hovered() && st.selected != Some(e.id) {
-            ui.painter().rect_stroke(r, cr(2), Stroke::new(1.0, dim(ACCENT, 0.6)), StrokeKind::Outside);
+            ui.painter().rect_stroke(r, cr(2), Stroke::new(1.0, dim(accent(), 0.6)), StrokeKind::Outside);
         }
         if resp.clicked() || resp.drag_started() {
             st.selected = Some(e.id);
@@ -621,17 +756,67 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
                 st.drag = Some(Drag { el: e.id, handle: Handle::Move, start: pointer_slide(p), orig: [e.x, e.y, e.w, e.h] });
             }
         }
+        let eid = e.id;
+        crate::menu::context(ui, r, ("deck-el", eid), |m| {
+            st.selected = Some(eid);
+            let els = &mut db.decks[di].slides[st.slide].elements;
+            if e.kind == ElKind::Text && crate::menu::item(m, ph::PENCIL_SIMPLE, tr("Edit text")) {
+                st.editing = Some(eid);
+            }
+            if crate::menu::item_key(m, ph::COPY, tr("Duplicate"), "Ctrl+D") {
+                let nid = db.id();
+                db.decks[di].slides[st.slide].elements.push(Element { id: nid, x: e.x + 40.0, y: e.y + 40.0, ..e.clone() });
+                st.selected = Some(nid);
+                return;
+            }
+            if crate::menu::item_key(m, ph::CLIPBOARD_TEXT, tr("Copy"), "Ctrl+C") {
+                crate::clip::mark_copied(if e.kind == ElKind::Text { Some(e.text.as_str()) } else { None });
+                st.copied = Some(e.clone());
+                crate::overlay::notify(m.ctx(), ph::COPY, tr("Copied"));
+            }
+            crate::menu::separator(m);
+            let pos = els.iter().position(|x| x.id == eid);
+            if let Some(pos) = pos {
+                if crate::menu::item(m, ph::ARROW_LINE_UP, tr("Bring to front")) {
+                    let x = els.remove(pos);
+                    els.push(x);
+                }
+                if crate::menu::item(m, ph::ARROW_UP, tr("Bring forward")) && pos + 1 < els.len() {
+                    els.swap(pos, pos + 1);
+                }
+                if crate::menu::item(m, ph::ARROW_DOWN, tr("Send backward")) && pos > 0 {
+                    els.swap(pos, pos - 1);
+                }
+                if crate::menu::item(m, ph::ARROW_LINE_DOWN, tr("Send to back")) {
+                    let x = els.remove(pos);
+                    els.insert(0, x);
+                }
+            }
+            crate::menu::separator(m);
+            if crate::menu::item(m, ph::ALIGN_CENTER_HORIZONTAL, tr("Center on slide")) {
+                if let Some(x) = els.iter_mut().find(|x| x.id == eid) {
+                    x.x = ((SW - x.w) / 2.0).round();
+                    x.y = ((SH - x.h) / 2.0).round();
+                }
+            }
+            crate::menu::separator(m);
+            if crate::menu::danger(m, ph::TRASH, tr("Delete")) {
+                els.retain(|x| x.id != eid);
+                st.selected = None;
+                crate::overlay::notify(m.ctx(), ph::TRASH, tr("Deleted. Ctrl+Z brings it back"));
+            }
+        });
     }
 
     // selection + handles
     if let Some(sel) = st.selected.and_then(|id| els.iter().find(|e| e.id == id)) {
         let r = to_screen(sel);
-        ui.painter().rect_stroke(r, cr(2), Stroke::new(1.5, ACCENT), StrokeKind::Outside);
+        ui.painter().rect_stroke(r, cr(2), Stroke::new(1.5, accent()), StrokeKind::Outside);
         if st.editing != Some(sel.id) {
             for (k, c) in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()].iter().enumerate() {
                 let hr = Rect::from_center_size(*c, vec2(10.0, 10.0));
                 let resp = ui.interact(hr.expand(3.0), ui.id().with(("h", sel.id, k)), Sense::drag());
-                ui.painter().rect(hr, cr(2), Color32::WHITE, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                ui.painter().rect(hr, cr(2), Color32::WHITE, Stroke::new(1.0, accent()), StrokeKind::Inside);
                 if resp.hovered() || resp.dragged() {
                     ui.ctx().set_cursor_icon(if k == 0 || k == 3 { egui::CursorIcon::ResizeNwSe } else { egui::CursorIcon::ResizeNeSw });
                 }
@@ -679,11 +864,11 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
                         e.y = ny.round();
                         for gx in guides_x {
                             let x = rect.left() + gx * s;
-                            ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, ACCENT));
+                            ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, accent()));
                         }
                         for gy in guides_y {
                             let y = rect.top() + gy * s;
-                            ui.painter().line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, ACCENT));
+                            ui.painter().line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, accent()));
                         }
                     }
                     Handle::Corner(k) => {
@@ -757,8 +942,48 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
         }
     }
 
+    // zoom control, bottom right of the stage
+    {
+        let zr = Rect::from_min_size(pos2(stage.right() - 172.0, stage.bottom() - 44.0), vec2(164.0, 36.0));
+        let mut zui = ui.new_child(egui::UiBuilder::new().max_rect(zr).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        zui.painter().rect(zr, cr(10), CARD, Stroke::new(1.0, HAIR_STRONG), StrokeKind::Inside);
+        zui.add_space(4.0);
+        zui.spacing_mut().item_spacing.x = 0.0;
+        if icon_button(&mut zui, ph::MINUS, tr("Zoom out (Ctrl+-)")).clicked() {
+            let z = (st.zoom / 1.25).max(0.25);
+            st.glide(zui.ctx(), z, st.pan * (z / st.zoom));
+        }
+        let (lr, lresp) = zui.allocate_exact_size(vec2(52.0, 28.0), Sense::click());
+        zui.painter().text(lr.center(), Align2::CENTER_CENTER, format!("{:.0}%", st.zoom * 100.0), mono(12.0), TEXT2);
+        if lresp.on_hover_text(tr("Back to fit")).clicked() {
+            st.glide(zui.ctx(), 1.0, egui::Vec2::ZERO);
+        }
+        if icon_button(&mut zui, ph::PLUS, tr("Zoom in (Ctrl+=)")).clicked() {
+            let z = (st.zoom * 1.25).min(8.0);
+            st.glide(zui.ctx(), z, st.pan * (z / st.zoom));
+        }
+        if icon_button(&mut zui, ph::CORNERS_OUT, tr("Fit (Ctrl+0)")).clicked() {
+            st.glide(zui.ctx(), 1.0, egui::Vec2::ZERO);
+        }
+    }
+
     // keys
     if !ui.ctx().wants_keyboard_input() {
+        let (zin, zout, zfit) = ui.input(|i| {
+            let c = i.modifiers.command;
+            (c && (i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus)), c && i.key_pressed(Key::Minus), c && i.key_pressed(Key::Num0))
+        });
+        if zin {
+            let z = (st.zoom * 1.25).min(8.0);
+            st.glide(ui.ctx(), z, st.pan * (z / st.zoom));
+        }
+        if zout {
+            let z = (st.zoom / 1.25).max(0.25);
+            st.glide(ui.ctx(), z, st.pan * (z / st.zoom));
+        }
+        if zfit {
+            st.glide(ui.ctx(), 1.0, egui::Vec2::ZERO);
+        }
         let (del, dup, arrows, shift) = ui.input(|i| {
             (
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
@@ -816,7 +1041,7 @@ fn color_row(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
         ui.label(RichText::new(label).color(TEXT2));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // a few swatches from the clip palette plus white and ink
-            for sw in [Color32::from_rgb(20, 20, 22), Color32::from_rgb(237, 237, 237), ACCENT, CLIP[0], CLIP[3]] {
+            for sw in [Color32::from_rgb(20, 20, 22), Color32::from_rgb(237, 237, 237), accent(), CLIP[0], CLIP[3]] {
                 let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
                 ui.painter().circle_filled(r.center(), 7.0, sw);
                 ui.painter().circle_stroke(r.center(), 7.0, Stroke::new(1.0, HAIR_STRONG));

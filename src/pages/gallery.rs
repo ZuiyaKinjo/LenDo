@@ -156,7 +156,7 @@ pub fn show(
                     let pa = ui.painter();
                     pa.rect_stroke(thumb_r, cr(12), Stroke::new(1.0, if resp.hovered() { HAIR_STRONG } else { HAIR }), StrokeKind::Inside);
                     if lift > 0.01 {
-                        pa.rect_stroke(thumb_r.expand(2.0), cr(14), Stroke::new(1.5, dim(ACCENT, lift * 0.8)), StrokeKind::Outside);
+                        pa.rect_stroke(thumb_r.expand(2.0), cr(14), Stroke::new(1.5, dim(accent(), lift * 0.8)), StrokeKind::Outside);
                     }
                     let tclip = pa.with_clip_rect(Rect::from_min_max(pos2(r.left(), thumb_r.bottom()), pos2(r.right() - 36.0, r.bottom())));
                     tclip.text(pos2(r.left() + 2.0, thumb_r.bottom() + 20.0), Align2::LEFT_CENTER, &c.title, fm(14.0), dim(TEXT, a));
@@ -181,6 +181,22 @@ pub fn show(
                     if resp.clicked() {
                         out.push(Action::Open(c.id));
                     }
+                    crate::menu::context(ui, r, ("gallery-card", c.id), |m| {
+                        if crate::menu::item(m, ph::ARROW_SQUARE_OUT, tr("Open")) {
+                            out.push(Action::Open(c.id));
+                        }
+                        if crate::menu::item(m, ph::COPY, tr("Duplicate")) {
+                            out.push(Action::Duplicate(c.id));
+                        }
+                        if c.project.is_some() && crate::menu::item(m, ph::LINK_BREAK, tr("Unlink from project")) {
+                            out.push(Action::Link(c.id, None));
+                        }
+                        crate::menu::separator(m);
+                        if crate::menu::danger(m, ph::TRASH, tr("Delete")) {
+                            out.push(Action::Delete(c.id));
+                            crate::overlay::notify(m.ctx(), ph::TRASH, tr("Deleted. Ctrl+Z brings it back"));
+                        }
+                    });
 
                     // the menu
                     let mr = Rect::from_min_size(pos2(r.right() - 34.0, thumb_r.bottom() + 8.0), vec2(32.0, 28.0));

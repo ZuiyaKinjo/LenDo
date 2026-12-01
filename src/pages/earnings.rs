@@ -167,7 +167,7 @@ fn chart(ui: &mut Ui, months: &[f64; 12], year: i32, cur: &str) {
         let bar_h = (*v / top) as f32 * plot.height() * grow;
         let r = Rect::from_min_max(pos2(x + bw * 0.22, plot.bottom() - bar_h), pos2(x + bw * 0.78, plot.bottom()));
         let is_now = year == t.year() && m as u32 == t.month0();
-        let col = if is_now { ACCENT } else { Color32::from_rgb(0x4a, 0x4a, 0x50) };
+        let col = if is_now { accent() } else { Color32::from_rgb(0x4a, 0x4a, 0x50) };
         if bar_h > 0.5 {
             pa.rect_filled(r, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, col);
         }

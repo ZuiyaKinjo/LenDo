@@ -13,7 +13,7 @@ pub struct State {
     confirm_reset: bool,
 }
 
-pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, upd: &crate::updater::Updater, _nav: &mut Nav) {
+pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut crate::media::Media, upd: &crate::updater::Updater, backdrop: &crate::backdrop::Backdrop, _nav: &mut Nav) {
     page_header(ui, crate::i18n::tr("Preferences and data"), crate::i18n::tr("Settings"), |_| {});
     egui::ScrollArea::vertical().id_salt("settings-page").auto_shrink(false).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(720.0));
@@ -56,6 +56,8 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, upd: &crate::updater::Upda
                 db.settings.week_starts_monday = m;
             }
         });
+        ui.add_space(16.0);
+        theme_panel(ui, db, media, backdrop);
         ui.add_space(16.0);
         panel_frame(24).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -121,7 +123,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, upd: &crate::updater::Upda
                 crate::updater::State::Idle => (String::new(), MUTED),
                 crate::updater::State::Checking => (crate::i18n::tr("Checking GitHub").to_string(), MUTED),
                 crate::updater::State::UpToDate => (crate::i18n::tr("You are on the latest version").to_string(), POS),
-                crate::updater::State::Available { version, .. } => (crate::i18n::fmt(crate::i18n::tr("Version {} is ready. Use the Update button in the sidebar."), &[&version]), ACCENT),
+                crate::updater::State::Available { version, .. } => (crate::i18n::fmt(crate::i18n::tr("Version {} is ready. Use the Update button in the sidebar."), &[&version]), accent()),
                 crate::updater::State::Downloading { progress, .. } => (format!("{:.0}%", progress * 100.0), TEXT2),
                 crate::updater::State::Ready(_) => (crate::i18n::tr("Installing the update").to_string(), TEXT2),
                 crate::updater::State::Error(e) => (e, NEG),
@@ -172,5 +174,111 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, upd: &crate::updater::Upda
         });
         ui.add_space(16.0);
         ui.label(muted(crate::i18n::tr("Shortcuts — Storyboard: Space play, arrows step a frame, Delete removes, Ctrl+D duplicates. Idea board: V S T R O F L pick tools, Ctrl+wheel zooms. Design: double-click text to edit, arrows nudge.")));
+    });
+}
+
+fn color_button(ui: &mut Ui, c: &mut [u8; 3]) -> bool {
+    ui.color_edit_button_srgb(c).changed()
+}
+
+/// Accent, backdrop (color, gradient, image or GIF), blur and how much the pages cover it.
+fn theme_panel(ui: &mut Ui, db: &mut Db, media: &mut crate::media::Media, backdrop: &crate::backdrop::Backdrop) {
+    let t = &mut db.settings.theme;
+    panel_frame(24).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            section_title(ui, crate::i18n::tr("Theme"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ghost_button(ui, ph::ARROW_COUNTER_CLOCKWISE, crate::i18n::tr("Reset theme")).clicked() {
+                    *t = Default::default();
+                }
+            });
+        });
+
+        field_label(ui, crate::i18n::tr("Accent"));
+        ui.horizontal(|ui| {
+            let presets: [[u8; 3]; 8] = [ACCENT_DEFAULT, [0x4f, 0x7c, 0xff], [0x2b, 0xb3, 0xa3], [0xe8, 0x6b, 0xa8], [0x8b, 0xc3, 0x4a], [0x9b, 0x7b, 0xf0], [0xf0, 0xa8, 0x3c], [0xe6, 0xe6, 0xe6]];
+            for c in presets {
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                let col = egui::Color32::from_rgb(c[0], c[1], c[2]);
+                ui.painter().circle_filled(r.center(), 9.0, col);
+                if t.accent == c {
+                    ui.painter().circle_stroke(r.center(), 11.5, egui::Stroke::new(1.5, TEXT));
+                }
+                if resp.clicked() {
+                    t.accent = c;
+                }
+            }
+            ui.add_space(8.0);
+            color_button(ui, &mut t.accent);
+            ui.label(muted(crate::i18n::tr("Custom")));
+        });
+
+        field_label(ui, crate::i18n::tr("Background"));
+        let mut kind: &'static str = match t.kind.as_str() {
+            "gradient" => "gradient",
+            "image" => "image",
+            _ => "solid",
+        };
+        if segmented(ui, &mut kind, &[("solid", crate::i18n::tr("Color")), ("gradient", crate::i18n::tr("Gradient")), ("image", crate::i18n::tr("Image or GIF"))]) {
+            t.kind = kind.to_string();
+            // let the new backdrop show through right away
+            t.cover = match kind {
+                "solid" => 0.0,
+                "gradient" => 0.25,
+                _ => 0.45,
+            };
+        }
+        ui.add_space(4.0);
+        match kind {
+            "gradient" => {
+                ui.horizontal(|ui| {
+                    color_button(ui, &mut t.color1);
+                    ui.label(muted(crate::i18n::tr("From")));
+                    ui.add_space(12.0);
+                    color_button(ui, &mut t.color2);
+                    ui.label(muted(crate::i18n::tr("To")));
+                    ui.add_space(12.0);
+                    ui.add(egui::Slider::new(&mut t.angle, 0.0..=360.0).suffix("°").text(crate::i18n::tr("Angle")));
+                });
+            }
+            "image" => {
+                ui.horizontal(|ui| {
+                    if ghost_button(ui, ph::IMAGE, crate::i18n::tr("Choose image or GIF")).clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"]).pick_file() {
+                            if let Some(name) = media.import(&p) {
+                                t.image = Some(name);
+                            }
+                        }
+                    }
+                    if t.image.is_some() && ghost_button(ui, ph::X, crate::i18n::tr("Remove")).clicked() {
+                        t.image = None;
+                    }
+                    if backdrop.busy() {
+                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.label(muted(crate::i18n::tr("Preparing")));
+                    } else if let Some(e) = &backdrop.error {
+                        ui.label(RichText::new(e).color(NEG));
+                    } else if let Some(n) = &t.image {
+                        ui.label(meta(n.clone()));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    color_button(ui, &mut t.color1);
+                    ui.label(muted(crate::i18n::tr("Shown while the image loads")));
+                });
+                ui.add(egui::Slider::new(&mut t.blur, 0.0..=60.0).step_by(1.0).suffix(" px").text(crate::i18n::tr("Blur")));
+                ui.add(egui::Slider::new(&mut t.darken, 0.0..=0.9).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(crate::i18n::tr("Darken")));
+            }
+            _ => {
+                ui.horizontal(|ui| {
+                    color_button(ui, &mut t.color1);
+                    ui.label(muted(crate::i18n::tr("Page color")));
+                });
+            }
+        }
+        ui.add_space(4.0);
+        ui.add(egui::Slider::new(&mut t.cover, 0.0..=1.0).step_by(0.05).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(crate::i18n::tr("Page surface")));
+        ui.label(muted(crate::i18n::tr("How much of the graphite page covers the background. Cards stay solid so text keeps reading.")));
     });
 }

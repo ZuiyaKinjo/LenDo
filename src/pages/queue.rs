@@ -63,7 +63,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
         let g = ui.interact(grip, ui.id().with("sheet-grip"), Sense::drag());
         let gh = anim::flag(ui.ctx(), g.id, g.hovered() || g.dragged(), anim::FAST);
         if gh > 0.01 {
-            ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() - 2.0, r.center().y), vec2(3.0, 48.0)), cr(2), dim(ACCENT, gh));
+            ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() - 2.0, r.center().y), vec2(3.0, 48.0)), cr(2), dim(accent(), gh));
         }
         if g.hovered() || g.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -87,6 +87,7 @@ fn board(ui: &mut Ui, st: &mut State, db: &mut Db) {
     let col_w = ((ui.available_width() - gap * (cols - 1.0)) / cols).max(220.0);
     let height = ui.available_height();
     let mut move_to: Option<(u64, Status)> = None;
+    let mut card_op: Option<(u64, CardOp)> = None;
 
     egui::ScrollArea::horizontal().id_salt("queue-h").auto_shrink(false).show(ui, |ui| {
         ui.horizontal_top(|ui| {
@@ -98,7 +99,7 @@ fn board(ui: &mut Ui, st: &mut State, db: &mut Db) {
                 ui.painter().rect_filled(col_rect, cr(14), CARD);
                 if hl > 0.01 {
                     ui.painter().rect_filled(col_rect, cr(14), dim(RAISED, hl));
-                    ui.painter().rect_stroke(col_rect.shrink(1.0), cr(13), Stroke::new(1.5, dim(ACCENT, hl * 0.7)), StrokeKind::Inside);
+                    ui.painter().rect_stroke(col_rect.shrink(1.0), cr(13), Stroke::new(1.5, dim(accent(), hl * 0.7)), StrokeKind::Inside);
                 }
                 ui.painter().rect_stroke(col_rect, cr(14), Stroke::new(1.0, HAIR), StrokeKind::Inside);
                 if let Some(pid) = col_resp.dnd_release_payload::<u64>() {
@@ -172,6 +173,31 @@ fn board(ui: &mut Ui, st: &mut State, db: &mut Db) {
                             st.selected = if sel { None } else { Some(p.id) };
                             st.confirm_delete = false;
                         }
+                        let (pid, pstatus) = (p.id, p.status);
+                        crate::menu::context(ui, r, ("qcard-menu", pid), |m| {
+                            if crate::menu::item(m, ph::SIDEBAR_SIMPLE, crate::i18n::tr("Open details")) {
+                                card_op = Some((pid, CardOp::Open));
+                            }
+                            let label = if timer { crate::i18n::tr("Stop timer") } else { crate::i18n::tr("Start timer") };
+                            if crate::menu::item(m, if timer { ph::STOP } else { ph::TIMER }, label) {
+                                card_op = Some((pid, CardOp::Timer));
+                            }
+                            crate::menu::separator(m);
+                            crate::menu::heading(m, crate::i18n::tr("Move to"));
+                            for s2 in Status::ALL {
+                                let icon = if s2 == pstatus { ph::CHECK } else { ph::CIRCLE };
+                                if crate::menu::item(m, icon, s2.label()) && s2 != pstatus {
+                                    move_to = Some((pid, s2));
+                                }
+                            }
+                            crate::menu::separator(m);
+                            if crate::menu::item(m, ph::COPY, crate::i18n::tr("Duplicate")) {
+                                card_op = Some((pid, CardOp::Duplicate));
+                            }
+                            if crate::menu::danger(m, ph::TRASH, crate::i18n::tr("Delete project")) {
+                                card_op = Some((pid, CardOp::Delete));
+                            }
+                        });
                     }
                     if status == Status::Inquiry || status == Status::Queued {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
@@ -213,6 +239,38 @@ fn board(ui: &mut Ui, st: &mut State, db: &mut Db) {
         }
     }
 
+    match card_op {
+        Some((id, CardOp::Open)) => st.selected = Some(id),
+        Some((id, CardOp::Timer)) => {
+            if db.timer.is_some_and(|(pid, _)| pid == id) {
+                db.stop_timer();
+                crate::overlay::notify(ui.ctx(), ph::STOP, crate::i18n::tr("Timer stopped"));
+            } else {
+                db.start_timer(id);
+                crate::overlay::notify(ui.ctx(), ph::TIMER, crate::i18n::tr("Timer started"));
+            }
+        }
+        Some((id, CardOp::Duplicate)) => {
+            if let Some(mut p) = db.projects.iter().find(|p| p.id == id).cloned() {
+                p.id = db.id();
+                p.title = format!("{} {}", p.title, crate::i18n::tr("copy"));
+                st.selected = Some(p.id);
+                db.projects.push(p);
+            }
+        }
+        Some((id, CardOp::Delete)) => {
+            db.projects.retain(|p| p.id != id);
+            if st.selected == Some(id) {
+                st.selected = None;
+            }
+            if db.timer.is_some_and(|(pid, _)| pid == id) {
+                db.stop_timer();
+            }
+            crate::overlay::notify(ui.ctx(), ph::TRASH, crate::i18n::tr("Project deleted · Ctrl+Z brings it back"));
+        }
+        None => {}
+    }
+
     if let Some((id, status)) = move_to {
         if let Some(p) = db.projects.iter_mut().find(|p| p.id == id) {
             if p.status != status {
@@ -224,6 +282,14 @@ fn board(ui: &mut Ui, st: &mut State, db: &mut Db) {
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum CardOp {
+    Open,
+    Timer,
+    Duplicate,
+    Delete,
 }
 
 fn dashed_rect(r: Rect, color: Color32) -> Vec<egui::Shape> {
@@ -241,7 +307,7 @@ fn paint_card(pa: &egui::Painter, rect: Rect, p: &Project, client: &str, cur: &s
     if sel {
         pa.rect_filled(rect, cr(10), a(RAISED_HI));
     }
-    pa.rect_stroke(rect, cr(10), Stroke::new(1.0, if sel { a(dim(ACCENT, 0.9)) } else { a(HAIR) }), StrokeKind::Inside);
+    pa.rect_stroke(rect, cr(10), Stroke::new(1.0, if sel { a(dim(accent(), 0.9)) } else { a(HAIR) }), StrokeKind::Inside);
     let c = clip(p.color);
     pa.rect_filled(Rect::from_min_size(pos2(rect.left() + 12.0, rect.top() + 14.0), vec2(8.0, 8.0)), cr(2), a(c));
     let title_clip = pa.with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - 12.0, rect.bottom())).intersect(pa.clip_rect()));
@@ -262,7 +328,7 @@ fn paint_card(pa: &egui::Painter, rect: Rect, p: &Project, client: &str, cur: &s
     }
     pa.text(pos2(rect.right() - 12.0, bar.center().y), Align2::RIGHT_CENTER, format!("{}%", p.progress), mono(11.0), a(MUTED));
     if timer {
-        pa.circle_filled(pos2(rect.right() - 16.0, rect.top() + 18.0), 3.5, a(ACCENT));
+        pa.circle_filled(pos2(rect.right() - 16.0, rect.top() + 18.0), 3.5, a(accent()));
     }
 }
 

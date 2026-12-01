@@ -9,6 +9,7 @@ use eframe::egui::{
     Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 // Graphite ramp
 pub const BG_DEEP: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x10);
@@ -24,8 +25,38 @@ pub const HAIR: Color32 = Color32::from_rgba_premultiplied(19, 19, 19, 20);
 pub const HAIR_STRONG: Color32 = Color32::from_rgba_premultiplied(33, 33, 33, 36);
 
 /// Playhead ember. Used for the selection, the primary action and "now".
-pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x7a, 0x45);
-pub const ACCENT_TEXT: Color32 = Color32::from_rgb(0x1a, 0x0d, 0x06);
+/// Default accent; the live one comes from the theme in Settings.
+pub const ACCENT_DEFAULT: [u8; 3] = [0xff, 0x7a, 0x45];
+static ACCENT_RGB: AtomicU32 = AtomicU32::new(0xff7a45);
+static PANEL_ALPHA: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
+
+pub fn accent() -> Color32 {
+    let v = ACCENT_RGB.load(Ordering::Relaxed);
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+/// Text on an accent fill: dark ink unless the accent itself is dark.
+pub fn accent_text() -> Color32 {
+    let c = accent();
+    let l = 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
+    if l > 105.0 { Color32::from_rgb(0x1a, 0x0d, 0x06) } else { Color32::WHITE }
+}
+/// Apply the theme's accent and surface cover. Returns true when the accent changed.
+pub fn set_theme(accent: [u8; 3], cover: f32) -> bool {
+    let v = ((accent[0] as u32) << 16) | ((accent[1] as u32) << 8) | accent[2] as u32;
+    PANEL_ALPHA.store(cover.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    ACCENT_RGB.swap(v, Ordering::Relaxed) != v
+}
+fn cover() -> f32 {
+    f32::from_bits(PANEL_ALPHA.load(Ordering::Relaxed))
+}
+/// The page surface: graphite, let through as much as the theme asks so the backdrop shows.
+pub fn page_bg() -> Color32 {
+    BG.gamma_multiply(cover())
+}
+/// The sidebar stays a little darker than the page so it still reads as chrome.
+pub fn side_bg() -> Color32 {
+    BG_DEEP.gamma_multiply(0.55 + 0.45 * cover())
+}
 pub const POS: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x8a);
 pub const NEG: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
 
@@ -130,6 +161,8 @@ pub fn install(ctx: &egui::Context) {
     mo.extend(fallbacks.iter().cloned());
 
     ctx.set_fonts(fonts);
+    // Ctrl+= , Ctrl+- and Ctrl+0 zoom the Design canvas, not the whole window
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
     ctx.style_mut(|s| {
         use egui::TextStyle::*;
@@ -161,10 +194,7 @@ pub fn install(ctx: &egui::Context) {
         v.extreme_bg_color = BG_DEEP;
         v.faint_bg_color = CARD;
         v.code_bg_color = RAISED;
-        v.hyperlink_color = ACCENT;
-        v.selection.bg_fill = dim(ACCENT, 0.35);
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
-        v.text_cursor.stroke = Stroke::new(2.0, ACCENT);
+        accent_visuals(v);
         v.override_text_color = None;
 
         let w = &mut v.widgets;
@@ -189,6 +219,18 @@ pub fn install(ctx: &egui::Context) {
         w.open.fg_stroke = Stroke::new(1.0, TEXT);
         w.hovered.bg_stroke = Stroke::new(1.0, HAIR_STRONG);
     });
+}
+
+/// Selection, links and the text cursor follow the accent.
+fn accent_visuals(v: &mut egui::Visuals) {
+    v.hyperlink_color = accent();
+    v.selection.bg_fill = dim(accent(), 0.35);
+    v.selection.stroke = Stroke::new(1.0, accent());
+    v.text_cursor.stroke = Stroke::new(2.0, accent());
+}
+
+pub fn refresh_accent(ctx: &egui::Context) {
+    ctx.style_mut(|s| accent_visuals(&mut s.visuals));
 }
 
 // ---------- building blocks ----------
@@ -357,10 +399,10 @@ pub fn text_area(ui: &mut Ui, value: &mut String, hint: &str, rows: usize) -> Re
 
 /// The signature: a playhead. A thin ember line with a small cap, marking "now".
 pub fn playhead(painter: &egui::Painter, x: f32, top: f32, bottom: f32) {
-    painter.line_segment([pos2(x, top + 6.0), pos2(x, bottom)], Stroke::new(1.5, ACCENT));
+    painter.line_segment([pos2(x, top + 6.0), pos2(x, bottom)], Stroke::new(1.5, accent()));
     painter.add(Shape::convex_polygon(
         vec![pos2(x - 5.0, top), pos2(x + 5.0, top), pos2(x + 5.0, top + 4.0), pos2(x, top + 9.0), pos2(x - 5.0, top + 4.0)],
-        ACCENT,
+        accent(),
         Stroke::NONE,
     ));
 }

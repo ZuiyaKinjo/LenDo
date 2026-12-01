@@ -61,7 +61,7 @@ pub fn show_notices(ctx: &egui::Context) {
         pa.rect_filled(r.translate(vec2(0.0, 6.0)).expand(2.0), cr(12), Color32::from_black_alpha((60.0 * k) as u8));
         pa.rect_filled(r, cr(10), dim(RAISED_HI, k));
         pa.rect_stroke(r, cr(10), Stroke::new(1.0, dim(HAIR_STRONG, k)), StrokeKind::Inside);
-        pa.text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, n.icon, f(15.0), dim(ACCENT, k));
+        pa.text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, n.icon, f(15.0), dim(accent(), k));
         pa.galley(pos2(r.left() + 36.0, r.center().y - g.size().y / 2.0), g, dim(TEXT, k));
         y -= h + 8.0;
     }

@@ -448,3 +448,71 @@ Song length	ความยาวเพลง
 Minutes:seconds, for example 3:30	นาที:วินาที เช่น 3:30
 Image pasted as a shot	วางรูปเป็นช็อตแล้ว
 Clip deleted. Ctrl+Z brings it back	ลบคลิปแล้ว กด Ctrl+Z เพื่อเอากลับ
+Open project	เปิดโปรเจกต์
+Delete event	ลบกิจกรรม
+Mark as not done	ทำเครื่องหมายว่ายังไม่เสร็จ
+Mark as done	ทำเครื่องหมายว่าเสร็จแล้ว
+Event deleted · Ctrl+Z brings it back	ลบกิจกรรมแล้ว · กด Ctrl+Z เพื่อเอาคืน
+Client deleted · Ctrl+Z brings it back	ลบลูกค้าแล้ว · กด Ctrl+Z เพื่อเอาคืน
+Present from here	นำเสนอจากสไลด์นี้
+Slide deleted · Ctrl+Z brings it back	ลบสไลด์แล้ว · กด Ctrl+Z เพื่อเอาคืน
+Text here	ข้อความตรงนี้
+Rectangle here	สี่เหลี่ยมตรงนี้
+Paste here	วางตรงนี้
+Zoom to fit	ซูมให้พอดี
+Zoom to 200%	ซูม 200%
+Edit text	แก้ข้อความ
+Copy	คัดลอก
+Bring forward	เลื่อนขึ้นหนึ่งชั้น
+Send backward	เลื่อนลงหนึ่งชั้น
+Send to back	ไว้ล่างสุด
+Center on slide	จัดกึ่งกลางสไลด์
+Zoom out (Ctrl+-)	ซูมออก (Ctrl+-)
+Back to fit	กลับไปพอดีจอ
+Zoom in (Ctrl+=)	ซูมเข้า (Ctrl+=)
+Fit (Ctrl+0)	พอดีจอ (Ctrl+0)
+Unlink from project	เลิกผูกกับโปรเจกต์
+Sticky note here	โน้ตติดตรงนี้
+Section here	ส่วนตรงนี้
+Select all	เลือกทั้งหมด
+Zoom to 100%	ซูม 100%
+Arrow	ลูกศร
+Straight	ตรง
+Curved	โค้ง
+Elbow	หักมุม
+Dashed	เส้นประ
+Reverse direction	กลับทิศ
+Delete arrow	ลบลูกศร
+Start an arrow here	เริ่มลูกศรจากตรงนี้
+Delete selection	ลบที่เลือก
+Copy link	คัดลอกลิงก์
+Open details	เปิดรายละเอียด
+Move to	ย้ายไปที่
+Timer stopped	หยุดจับเวลาแล้ว
+Timer started	เริ่มจับเวลาแล้ว
+Project deleted · Ctrl+Z brings it back	ลบโปรเจกต์แล้ว · กด Ctrl+Z เพื่อเอาคืน
+Theme	ธีม
+Reset theme	รีเซ็ตธีม
+Accent	สีหลัก
+Custom	กำหนดเอง
+Gradient	ไล่สี
+Image or GIF	รูปหรือ GIF
+From	จาก
+To	ถึง
+Angle	มุม
+Choose image or GIF	เลือกรูปหรือ GIF
+Preparing	กำลังเตรียม
+Shown while the image loads	แสดงระหว่างโหลดรูป
+Blur	เบลอ
+Darken	ทำให้มืดลง
+Page color	สีหน้า
+Page surface	พื้นหน้า
+How much of the graphite page covers the background. Cards stay solid so text keeps reading.	พื้นหน้าสีเทาเข้มบังพื้นหลังมากแค่ไหน การ์ดยังทึบอยู่เพื่อให้อ่านง่าย
+Split at playhead	ตัดที่หัวเล่น
+Move playhead here	ย้ายหัวเล่นมาที่นี่
+Delete clip	ลบคลิป
+Due	กำหนดส่ง
+Tomorrow	พรุ่งนี้
+Next week	สัปดาห์หน้า
+Priority	ความสำคัญ
+Task deleted · Ctrl+Z brings it back	ลบงานแล้ว · กด Ctrl+Z เพื่อเอาคืน

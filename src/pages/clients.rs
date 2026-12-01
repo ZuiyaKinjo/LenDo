@@ -44,6 +44,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut crate::media::
     let dr = Rect::from_min_max(pos2(avail.left() + list_w + 16.0, avail.top()), pos2(avail.right().min(avail.left() + list_w + 16.0 + 900.0), avail.bottom()));
 
     // list
+    let mut client_op: Option<(u64, u8)> = None;
     let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(lr));
     panel_frame(8).show(&mut lui, |ui| {
         ui.set_width(list_w - 16.0);
@@ -71,9 +72,42 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut crate::media::
                     st.selected = Some(c.id);
                     st.confirm_delete = false;
                 }
+                let cid = c.id;
+                crate::menu::context(ui, r, ("client-row", cid), |m| {
+                    if crate::menu::item(m, ph::USER, crate::i18n::tr("Open")) {
+                        client_op = Some((cid, 0));
+                    }
+                    if crate::menu::item(m, ph::PLUS, crate::i18n::tr("New project")) {
+                        client_op = Some((cid, 1));
+                    }
+                    crate::menu::separator(m);
+                    if crate::menu::danger(m, ph::TRASH, crate::i18n::tr("Delete client")) {
+                        client_op = Some((cid, 2));
+                    }
+                });
             }
         });
     });
+    match client_op {
+        Some((cid, 0)) => st.selected = Some(cid),
+        Some((cid, 1)) => {
+            let pid = db.id();
+            let color = db.clients.iter().find(|c| c.id == cid).map(|c| c.color).unwrap_or(0);
+            db.projects.push(crate::data::Project { id: pid, client_id: Some(cid), color, ..Default::default() });
+            nav.open_project = Some(pid);
+        }
+        Some((cid, _)) => {
+            db.clients.retain(|c| c.id != cid);
+            for p in db.projects.iter_mut().filter(|p| p.client_id == Some(cid)) {
+                p.client_id = None;
+            }
+            if st.selected == Some(cid) {
+                st.selected = None;
+            }
+            crate::overlay::notify(ui.ctx(), ph::TRASH, crate::i18n::tr("Client deleted · Ctrl+Z brings it back"));
+        }
+        None => {}
+    }
 
     // detail
     let Some(id) = st.selected else {

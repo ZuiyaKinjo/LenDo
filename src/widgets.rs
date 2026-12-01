@@ -53,11 +53,11 @@ fn mini_calendar(ui: &mut Ui, id: egui::Id, selected: Option<NaiveDate>, monday:
                 let inside = day.month() == view.month();
                 let is_sel = selected == Some(day);
                 if is_sel {
-                    ui.painter().rect_filled(r.shrink(2.0), cr(6), ACCENT);
+                    ui.painter().rect_filled(r.shrink(2.0), cr(6), accent());
                 } else if resp.hovered() {
                     ui.painter().rect_filled(r.shrink(2.0), cr(6), RAISED_HI);
                 }
-                let col = if is_sel { ACCENT_TEXT } else if day == today() { ACCENT } else if inside { TEXT } else { dim(MUTED, 0.6) };
+                let col = if is_sel { accent_text() } else if day == today() { accent() } else if inside { TEXT } else { dim(MUTED, 0.6) };
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, day.day().to_string(), f(13.0), col);
                 if resp.clicked() {
                     picked = Some(day);

@@ -56,7 +56,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
                 &if late > 0 { crate::i18n::fmt(crate::i18n::tr("{} past deadline"), &[&late]) } else { crate::i18n::fmt(crate::i18n::tr("{} due in the next 7 days"), &[&due_week]) },
                 if late > 0 { NEG } else { MUTED },
             );
-            stat_card(ui, w, crate::i18n::tr("Open tasks"), &n(open_todos), &crate::i18n::fmt(crate::i18n::tr("{} due today or earlier"), &[&today_todos]), if today_todos > 0 { ACCENT } else { MUTED });
+            stat_card(ui, w, crate::i18n::tr("Open tasks"), &n(open_todos), &crate::i18n::fmt(crate::i18n::tr("{} due today or earlier"), &[&today_todos]), if today_todos > 0 { accent() } else { MUTED });
             stat_card(ui, w, crate::i18n::tr("Waiting for payment"), &m(unpaid_sum), &crate::i18n::fmt(crate::i18n::tr("across {} {}"), &[&(unpaid.len()), &(crate::i18n::tr(if unpaid.len() == 1 { "project" } else { "projects" }))]), MUTED);
             stat_card(ui, w, crate::i18n::tr("Paid this month"), &m(month_paid), &crate::i18n::date(t, "%B %Y"), MUTED);
         });
@@ -203,7 +203,7 @@ fn timeline(ui: &mut Ui, st: &State, db: &Db, nav: &mut Nav) {
                 Align2::CENTER_CENTER,
                 format!("{:02}", d.day()),
                 mono(11.0),
-                if is_t { ACCENT } else if weekend { dim(MUTED, 0.7) } else { MUTED },
+                if is_t { accent() } else if weekend { dim(MUTED, 0.7) } else { MUTED },
             );
         }
     }

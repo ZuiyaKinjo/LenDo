@@ -411,6 +411,9 @@ pub struct Item {
 pub struct Link {
     pub from: u64,
     pub to: u64,
+    /// 0 straight, 1 curved, 2 elbow
+    pub style: u8,
+    pub dashed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -466,6 +469,43 @@ pub struct Settings {
     /// baht per US dollar, for totals that mix currencies
     pub usd_rate: f64,
     pub check_updates: bool,
+    pub theme: Theme,
+}
+
+/// How LenDo looks: the accent and what sits behind the pages.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Theme {
+    pub accent: [u8; 3],
+    /// "solid", "gradient" or "image" (an image or an animated GIF)
+    pub kind: String,
+    pub color1: [u8; 3],
+    pub color2: [u8; 3],
+    /// gradient direction in degrees, 0 = left to right
+    pub angle: f32,
+    /// stored name in the media folder
+    pub image: Option<String>,
+    /// blur radius in pixels at 1080p
+    pub blur: f32,
+    /// black laid over the image so text stays readable, 0..1
+    pub darken: f32,
+    /// how much of the graphite page surface covers the backdrop, 0..1
+    pub cover: f32,
+}
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            accent: crate::theme::ACCENT_DEFAULT,
+            kind: "solid".into(),
+            color1: [0x14, 0x14, 0x15],
+            color2: [0x2a, 0x1c, 0x16],
+            angle: 135.0,
+            image: None,
+            blur: 0.0,
+            darken: 0.35,
+            cover: 1.0,
+        }
+    }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -479,6 +519,7 @@ impl Default for Settings {
             todo_done_top: false,
             usd_rate: 33.0,
             check_updates: true,
+            theme: Theme::default(),
         }
     }
 }
@@ -814,7 +855,7 @@ impl Db {
         }
         let id = db.id();
         board.items.push(Item { id, kind: ItemKind::Text, x: -260.0, y: -220.0, w: 520.0, h: 48.0, color: 0, text: "Chorus moments".into(), image: None });
-        board.links.push(Link { from: ids[0], to: ids[3] });
+        board.links.push(Link { from: ids[0], to: ids[3], ..Default::default() });
         db.boards.push(board);
 
         for (title, target, tag) in [
