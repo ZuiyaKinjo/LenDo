@@ -17,6 +17,10 @@ pub struct State {
     dropped: Option<(u64, egui::Pos2)>,
     search: String,
     confirm_delete: bool,
+    /// width of the project sheet; drag its left edge to change it
+    detail_w: f32,
+    /// keeps the sheet drawn while it slides away
+    last_shown: Option<u64>,
 }
 
 pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
@@ -34,14 +38,42 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
     }
 
     let avail = ui.available_rect_before_wrap();
-    let detail_w = if st.selected.is_some() { 380.0 } else { 0.0 };
-    let board_rect = Rect::from_min_max(avail.min, pos2(avail.right() - if detail_w > 0.0 { detail_w + 16.0 } else { 0.0 }, avail.bottom()));
+    if st.detail_w < 1.0 {
+        st.detail_w = 440.0;
+    }
+    st.detail_w = st.detail_w.clamp(360.0, (avail.width() * 0.6).max(360.0));
+    if st.selected.is_some() {
+        st.last_shown = st.selected;
+    }
+    // the sheet slides in from the right and the board makes room
+    let open = anim::value(ui.ctx(), egui::Id::new("queue-sheet"), if st.selected.is_some() { 1.0 } else { 0.0 }, anim::MED);
+    if open < 0.01 && st.selected.is_none() {
+        st.last_shown = None;
+    }
+    let taken = (st.detail_w + 16.0) * open;
+    let board_rect = Rect::from_min_max(avail.min, pos2(avail.right() - taken, avail.bottom()));
     let mut board_ui = ui.new_child(egui::UiBuilder::new().max_rect(board_rect));
     board(&mut board_ui, st, db);
 
-    if let Some(id) = st.selected {
-        let r = Rect::from_min_max(pos2(avail.right() - detail_w, avail.top()), avail.max);
+    if let Some(id) = st.last_shown.filter(|id| db.projects.iter().any(|p| p.id == *id)) {
+        let left = avail.right() - st.detail_w * open - 16.0 * open + 16.0 * open;
+        let r = Rect::from_min_max(pos2(left + (1.0 - open) * 24.0, avail.top()), pos2(left + st.detail_w, avail.bottom()));
+        // drag the left edge to resize
+        let grip = Rect::from_min_max(pos2(r.left() - 8.0, r.top()), pos2(r.left() + 4.0, r.bottom()));
+        let g = ui.interact(grip, ui.id().with("sheet-grip"), Sense::drag());
+        let gh = anim::flag(ui.ctx(), g.id, g.hovered() || g.dragged(), anim::FAST);
+        if gh > 0.01 {
+            ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() - 2.0, r.center().y), vec2(3.0, 48.0)), cr(2), dim(ACCENT, gh));
+        }
+        if g.hovered() || g.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if g.dragged() {
+            st.detail_w = (st.detail_w - g.drag_delta().x).clamp(360.0, (avail.width() * 0.6).max(360.0));
+        }
         let mut dui = ui.new_child(egui::UiBuilder::new().max_rect(r));
+        dui.set_clip_rect(Rect::from_min_max(r.min, pos2(avail.right() + 32.0, r.bottom())).intersect(ui.clip_rect()));
+        dui.multiply_opacity(open);
         detail(&mut dui, st, db, nav, id);
     }
     ui.allocate_rect(avail, Sense::hover());
@@ -183,9 +215,12 @@ fn board(ui: &mut Ui, st: &mut State, db: &mut Db) {
 
     if let Some((id, status)) = move_to {
         if let Some(p) = db.projects.iter_mut().find(|p| p.id == id) {
-            p.status = status;
-            if status == Status::Delivered {
-                p.progress = 100;
+            if p.status != status {
+                p.status = status;
+                if status == Status::Delivered {
+                    p.progress = 100;
+                }
+                crate::overlay::notify(ui.ctx(), ph::KANBAN, crate::i18n::fmt(crate::i18n::tr("Moved to {}"), &[&status.label()]));
             }
         }
     }
@@ -340,47 +375,62 @@ fn detail(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav, id: u64) {
                 ui.add(egui::Slider::new(&mut p.progress, 0..=100).suffix("%"));
             });
 
-            ui.columns(2, |c| {
-                field_label(&mut c[0], crate::i18n::tr("Price"));
-                c[0].horizontal(|ui| {
-                    // baht or dollars, per project
-                    let mut sym: &'static str = if p.currency.is_empty() { if cur == "$" { "$" } else { "฿" } } else if p.currency == "$" { "$" } else { "฿" };
-                    if segmented(ui, &mut sym, &[("฿", "฿ THB"), ("$", "$ USD")]) {
-                        p.currency = sym.to_string();
-                    }
-                    ui.add(egui::DragValue::new(&mut p.price).speed(if sym == "฿" { 100.0 } else { 10.0 }).range(0.0..=100_000_000.0).prefix(sym));
-                });
-                field_label(&mut c[1], crate::i18n::tr("Payment"));
+            // price on its own row so the amount never gets squeezed
+            field_label(ui, crate::i18n::tr("Price"));
+            ui.horizontal(|ui| {
+                let mut sym: &'static str = if p.currency.is_empty() { if cur == "$" { "$" } else { "฿" } } else if p.currency == "$" { "$" } else { "฿" };
+                if segmented(ui, &mut sym, &[("฿", "฿ THB"), ("$", "$ USD")]) {
+                    p.currency = sym.to_string();
+                }
+                let w = (ui.available_width() - 4.0).max(80.0);
+                ui.add_sized(vec2(w, 32.0), egui::DragValue::new(&mut p.price).speed(if sym == "฿" { 100.0 } else { 10.0 }).range(0.0..=100_000_000.0).prefix(format!("{sym} ")).max_decimals(2));
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
                 let mut paid = p.paid;
-                if c[1].checkbox(&mut paid, crate::i18n::tr("Paid")).changed() {
+                if ui.checkbox(&mut paid, crate::i18n::tr("Paid")).changed() {
                     p.paid = paid;
                     p.paid_on = if paid { Some(today()) } else { None };
                 }
-            });
-            if p.paid {
-                if let Some(mut d) = p.paid_on {
-                    field_label(ui, crate::i18n::tr("Paid on"));
-                    if date_field(ui, "paid_on", &mut d, monday) {
-                        p.paid_on = Some(d);
+                if p.paid {
+                    if let Some(mut d) = p.paid_on {
+                        ui.label(muted(crate::i18n::tr("on")));
+                        if date_field(ui, "paid_on", &mut d, monday) {
+                            p.paid_on = Some(d);
+                        }
                     }
                 }
-            }
+            });
 
+            field_label(ui, crate::i18n::tr("Song"));
+            text_field(ui, &mut p.song, crate::i18n::tr("Song title"));
             ui.columns(2, |c| {
-                field_label(&mut c[0], crate::i18n::tr("Song"));
-                text_field(&mut c[0], &mut p.song, crate::i18n::tr("Song title"));
-                field_label(&mut c[1], crate::i18n::tr("Length (seconds)"));
-                c[1].add(egui::DragValue::new(&mut p.length_sec).range(0..=3600).custom_formatter(|v, _| {
-                    let v = v as u32;
-                    format!("{}:{:02}", v / 60, v % 60)
-                }));
+                field_label(&mut c[0], crate::i18n::tr("Song length"));
+                let w = c[0].available_width();
+                c[0].add_sized(
+                    vec2(w, 32.0),
+                    egui::DragValue::new(&mut p.length_sec)
+                        .range(0..=3600)
+                        .custom_formatter(|v, _| {
+                            let v = v as u32;
+                            format!("{}:{:02}", v / 60, v % 60)
+                        })
+                        // type 3:30 or 210
+                        .custom_parser(|t| {
+                            let t = t.trim();
+                            match t.split_once(':') {
+                                Some((m, s)) => Some(m.trim().parse::<f64>().ok()? * 60.0 + s.trim().parse::<f64>().ok()?),
+                                None => t.parse::<f64>().ok(),
+                            }
+                        }),
+                )
+                .on_hover_text(crate::i18n::tr("Minutes:seconds, for example 3:30"));
+                field_label(&mut c[1], crate::i18n::tr("Revisions used"));
+                let w = c[1].available_width();
+                c[1].add_sized(vec2(w, 32.0), egui::DragValue::new(&mut p.revisions).range(0..=99));
             });
-            ui.columns(2, |c| {
-                field_label(&mut c[0], crate::i18n::tr("Revisions used"));
-                c[0].add(egui::DragValue::new(&mut p.revisions).range(0..=99));
-                field_label(&mut c[1], crate::i18n::tr("Color"));
-                clip_picker(&mut c[1], &mut p.color);
-            });
+            field_label(ui, crate::i18n::tr("Color"));
+            clip_picker(ui, &mut p.color);
 
             field_label(ui, crate::i18n::tr("Project folder"));
             ui.horizontal(|ui| {

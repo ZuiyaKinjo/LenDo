@@ -6,6 +6,7 @@ mod clip;
 mod data;
 mod i18n;
 mod media;
+mod overlay;
 mod pages;
 mod theme;
 mod updater;
@@ -100,6 +101,12 @@ struct App {
     /// `--lang th` shows a language without saving it
     lang_override: Option<String>,
     updater: updater::Updater,
+    palette: overlay::Palette,
+    /// undo history: whole-data snapshots taken when an edit settles
+    undo: Vec<Db>,
+    redo: Vec<Db>,
+    snap: Db,
+    snap_hash: u64,
 }
 
 impl App {
@@ -129,6 +136,11 @@ impl App {
             last_page: None,
             lang_override: None,
             updater: updater::Updater::default(),
+            palette: overlay::Palette::default(),
+            undo: vec![],
+            redo: vec![],
+            snap: Db::default(),
+            snap_hash: 0,
         };
         app.touch_docs();
         // `lendo --page queue` opens straight on a page
@@ -164,6 +176,8 @@ impl App {
             }
         }
         app.lang_override = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
+        app.snap = app.db.clone();
+        app.snap_hash = content_hash(&app.db);
         if app.db.settings.check_updates {
             app.updater.check(&cc.egui_ctx);
         }
@@ -217,7 +231,7 @@ impl App {
         self.doc_hashes = seen;
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
+    fn sidebar(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
         ui.add_space(20.0);
         // wordmark with a flat playhead mark
         ui.horizontal(|ui| {
@@ -232,7 +246,21 @@ impl App {
                 Stroke::NONE,
             ));
             ui.add_space(2.0);
-            ui.label(RichText::new(crate::i18n::tr("LenDo")).font(fm(17.0)).color(TEXT));
+            ui.label(RichText::new("LenDo").font(fm(17.0)).color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+                overlay::quick_settings(ui, &mut self.db, nav);
+                // quick search
+                let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                let h = anim::flag(ui.ctx(), resp.id, resp.hovered(), anim::FAST);
+                if h > 0.01 {
+                    ui.painter().rect_filled(r, cr(8), dim(RAISED, h));
+                }
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, ph::MAGNIFYING_GLASS, f(17.0), TEXT2);
+                if resp.on_hover_text(i18n::tr("Search (Ctrl+K)")).clicked() {
+                    self.palette.toggle(ui.ctx());
+                }
+            });
         });
         ui.add_space(24.0);
 
@@ -378,6 +406,80 @@ impl App {
         });
     }
 
+    /// Ctrl+K search, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+1..9 pages.
+    fn shortcuts(&mut self, ctx: &egui::Context, nav: &mut Nav) {
+        let (k, z, y, shift, nums) = ctx.input(|i| {
+            let c = i.modifiers.command;
+            let nums: Vec<bool> = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9]
+                .iter()
+                .map(|key| c && i.key_pressed(*key))
+                .collect();
+            (c && i.key_pressed(egui::Key::K), c && i.key_pressed(egui::Key::Z), c && i.key_pressed(egui::Key::Y), i.modifiers.shift, nums)
+        });
+        if k {
+            self.palette.toggle(ctx);
+        }
+        if self.palette.open || ctx.wants_keyboard_input() {
+            return;
+        }
+        let order = [Page::Home, Page::Queue, Page::Calendar, Page::Todo, Page::Storyboard, Page::Design, Page::Idea, Page::Clients, Page::Earnings];
+        for (i, pressed) in nums.iter().enumerate() {
+            if *pressed {
+                nav.goto = Some(order[i]);
+            }
+        }
+        if z && !shift {
+            if let Some(prev) = self.undo.pop() {
+                let old = self.swap_history(prev);
+                self.redo.push(old);
+                overlay::notify(ctx, ph::ARROW_COUNTER_CLOCKWISE, i18n::tr("Undone"));
+            } else {
+                overlay::notify(ctx, ph::ARROW_COUNTER_CLOCKWISE, i18n::tr("Nothing to undo"));
+            }
+        }
+        if y || (z && shift) {
+            if let Some(next) = self.redo.pop() {
+                let old = self.swap_history(next);
+                self.undo.push(old);
+                overlay::notify(ctx, ph::ARROW_CLOCKWISE, i18n::tr("Redone"));
+            }
+        }
+    }
+
+    /// Move to a snapshot. Settings, the timer and logged hours are not part of history and stay as they are.
+    fn swap_history(&mut self, to: Db) -> Db {
+        let settings = self.db.settings.clone();
+        let timer = self.db.timer;
+        let logs = self.db.time_logs.clone();
+        let next = self.db.next_id;
+        let old = std::mem::replace(&mut self.db, to);
+        self.db.settings = settings;
+        self.db.timer = timer;
+        self.db.time_logs = logs;
+        self.db.next_id = self.db.next_id.max(next);
+        self.snap = self.db.clone();
+        self.snap_hash = content_hash(&self.db);
+        old
+    }
+
+    /// Take a snapshot once an edit has settled: mouse up, nobody typing.
+    fn record_undo(&mut self, ctx: &egui::Context) {
+        let (down, any_event) = ctx.input(|i| (i.pointer.any_down(), !i.events.is_empty()));
+        if down || !any_event || ctx.wants_keyboard_input() {
+            return;
+        }
+        let h = content_hash(&self.db);
+        if h != self.snap_hash {
+            let prev = std::mem::replace(&mut self.snap, self.db.clone());
+            self.undo.push(prev);
+            if self.undo.len() > 100 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+            self.snap_hash = h;
+        }
+    }
+
     fn apply_nav(&mut self, nav: Nav) {
         if let Some(p) = nav.goto {
             self.page = p;
@@ -405,6 +507,32 @@ impl App {
     }
 }
 
+/// Hash of everything a user edits. Edit timestamps, the running timer and settings are left out,
+/// so undo never spends a step on them.
+fn content_hash(db: &Db) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut d = db.clone();
+    for s in d.storyboards.iter_mut() {
+        s.updated = 0;
+        s.zoom = 0.0;
+    }
+    for x in d.decks.iter_mut() {
+        x.updated = 0;
+    }
+    for b in d.boards.iter_mut() {
+        b.updated = 0;
+        b.pan = [0.0, 0.0];
+        b.zoom = 0.0;
+    }
+    d.timer = None;
+    d.time_logs.clear();
+    d.settings = Default::default();
+    d.next_id = 0;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&d).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
 /// tiny helper for translucent white
 struct Color32Ext;
 impl Color32Ext {
@@ -425,13 +553,15 @@ impl eframe::App for App {
             anim::bump_visit(ctx);
         }
         let presenting = self.page == Page::Design && self.design.presenting();
+        let mut nav = Nav::default();
+        self.shortcuts(ctx, &mut nav);
 
         if !presenting {
             egui::SidePanel::left("nav")
                 .exact_width(248.0)
                 .resizable(false)
                 .frame(egui::Frame::NONE.fill(BG_DEEP).stroke(Stroke::new(1.0, HAIR)))
-                .show(ctx, |ui| self.sidebar(ui));
+                .show(ctx, |ui| self.sidebar(ui, &mut nav));
         }
 
         if let Some(err) = self.error.clone() {
@@ -447,7 +577,6 @@ impl eframe::App for App {
             });
         }
 
-        let mut nav = Nav::default();
         let full_bleed = matches!(self.page, Page::Idea | Page::Storyboard | Page::Design);
         let margin = if full_bleed { Margin::same(0) } else { Margin::symmetric(32, 28) };
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(margin)).show(ctx, |ui| {
@@ -475,7 +604,10 @@ impl eframe::App for App {
                 Page::Settings => pages::settings::show(ui, &mut self.settings, db, &self.updater, &mut nav),
             }
         });
+        self.palette.show(ctx, &self.db, &mut nav);
         self.apply_nav(nav);
+        overlay::show_notices(ctx);
+        self.record_undo(ctx);
 
         // the outline of the focused widget, for keyboard users
         let _ = StrokeKind::Inside;

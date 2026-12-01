@@ -250,6 +250,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &
         if let Some(e) = st.selected.and_then(|id| db.decks[di].slides[st.slide].elements.iter().find(|e| e.id == id)).cloned() {
             crate::clip::mark_copied(if e.kind == ElKind::Text { Some(e.text.as_str()) } else { None });
             st.copied = Some(e);
+            crate::overlay::notify(ui.ctx(), egui_phosphor::regular::COPY, crate::i18n::tr("Copied"));
         }
     }
     if st.editing.is_none() && crate::clip::paste_requested(ui.ctx()) {
@@ -261,7 +262,10 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media, _nav: &
                     st.selected = Some(id);
                 }
             }
-            Some(crate::clip::Pasted::Image(name)) => add_image(st, db, di, media, ui.ctx(), name),
+            Some(crate::clip::Pasted::Image(name)) => {
+                add_image(st, db, di, media, ui.ctx(), name);
+                crate::overlay::notify(ui.ctx(), egui_phosphor::regular::CLIPBOARD, crate::i18n::tr("Image pasted"));
+            }
             Some(crate::clip::Pasted::Text(t)) => {
                 let id = db.id();
                 let lines = t.lines().count().max(1) as f32;
@@ -582,6 +586,15 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
     // shadow and slide
     ui.painter().rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), cr(4), Color32::from_black_alpha(60));
     paint_slide(ui, rect, &db.decks[di].slides[st.slide], media, st.editing);
+    // switching slides fades the new one in
+    {
+        let key = (db.decks[di].id << 16) + st.slide as u64;
+        let k = crate::anim::since(ui.ctx(), egui::Id::new("slide-fade"), key, 0.0, crate::anim::MED);
+        if k < 1.0 {
+            let bg = db.decks[di].slides[st.slide].bg;
+            ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(bg[0], bg[1], bg[2], ((1.0 - k) * 255.0) as u8));
+        }
+    }
 
     let to_screen = |e: &Element| Rect::from_min_size(pos2(rect.left() + e.x * s, rect.top() + e.y * s), vec2(e.w * s, e.h * s));
     let pointer_slide = |p: Pos2| pos2((p.x - rect.left()) / s, (p.y - rect.top()) / s);
@@ -760,6 +773,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
             if del {
                 els.retain(|e| e.id != id);
                 st.selected = None;
+                crate::overlay::notify(ui.ctx(), egui_phosphor::regular::TRASH, crate::i18n::tr("Deleted. Ctrl+Z brings it back"));
             } else if let Some(e) = els.iter_mut().find(|e| e.id == id) {
                 if arrows[0] {
                     e.x -= step;
@@ -817,9 +831,11 @@ fn color_row(ui: &mut Ui, label: &str, c: &mut [u8; 4]) {
 }
 
 fn inspector(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media) {
+    let fade = crate::anim::since(ui.ctx(), egui::Id::new("deck-insp-fade"), st.selected.unwrap_or(u64::MAX - st.slide as u64), 0.0, crate::anim::FAST + 0.06);
     panel_frame(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_min_height(ui.available_height());
+        ui.multiply_opacity(fade);
         egui::ScrollArea::vertical().id_salt("d-insp").auto_shrink(false).show(ui, |ui| {
             let si = st.slide;
             let sel = st.selected.and_then(|id| db.decks[di].slides[si].elements.iter().position(|e| e.id == id));

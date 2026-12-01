@@ -46,6 +46,8 @@ pub struct State {
     ph_after: f32,
     scroll_x: f32,
     copied: Option<Clip>,
+    /// middle mouse held over the timeline
+    panning: bool,
 }
 
 impl Default for State {
@@ -66,6 +68,7 @@ impl Default for State {
             ph_after: 0.0,
             scroll_x: 0.0,
             copied: None,
+            panning: false,
         }
     }
 }
@@ -484,6 +487,7 @@ fn clipboard_keys(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize) {
             let text = if c.image.is_none() && c.audio.is_none() { Some(c.title.clone()) } else { None };
             clipboard::mark_copied(text.as_deref());
             st.copied = Some(c);
+            crate::overlay::notify(ui.ctx(), ph::COPY, tr("Copied"));
         }
     }
     if clipboard::paste_requested(ui.ctx()) {
@@ -500,6 +504,7 @@ fn clipboard_keys(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize) {
             }
             Some(Pasted::Image(name)) => {
                 add_shot(st, db, idx, name, tr("Pasted image").to_string(), st.playhead);
+                crate::overlay::notify(ui.ctx(), ph::CLIPBOARD, tr("Image pasted as a shot"));
             }
             Some(Pasted::Text(t)) => add_text(st, db, idx, t, st.playhead),
             None => {}
@@ -545,6 +550,7 @@ fn keys(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize) {
     if del {
         if let Some(id) = st.selected.take() {
             sb.clips.retain(|c| c.id != id);
+            crate::overlay::notify(ui.ctx(), ph::TRASH, tr("Clip deleted. Ctrl+Z brings it back"));
         }
     }
     if dup {
@@ -646,9 +652,11 @@ fn preview(ui: &mut Ui, st: &mut State, sb: &Storyboard, media: &mut Media) {
 }
 
 fn inspector(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Media, _nav: &mut Nav) {
+    let k = crate::anim::since(ui.ctx(), egui::Id::new("sb-insp-fade"), st.selected.unwrap_or(0), 0.0, crate::anim::FAST + 0.06);
     panel_frame(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_min_height(ui.available_height());
+        ui.multiply_opacity(k);
         egui::ScrollArea::vertical().id_salt("sb-insp").auto_shrink(false).show(ui, |ui| {
             let sel = st.selected.and_then(|id| db.storyboards[idx].clips.iter().position(|c| c.id == id));
             match sel {
@@ -827,7 +835,7 @@ fn board_inspector(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize) {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(kind_icon(l.kind)).color(MUTED));
-                    let r = ui.add(egui::TextEdit::singleline(&mut l.name).frame(false).desired_width((ui.available_width() - 104.0).max(40.0)));
+                    let r = ui.add(egui::TextEdit::singleline(&mut l.name).frame(false).desired_width((ui.available_width() - 136.0).max(40.0)));
                     if r.gained_focus() {
                         st.layer = i;
                     }
@@ -1056,6 +1064,18 @@ fn timeline(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Me
 
     // Ctrl or Alt + wheel zooms around the pointer, like After Effects; the wheel alone scrolls sideways
     let (hover, zoom_d, scroll, alt) = ui.ctx().input(|i| (i.pointer.hover_pos(), i.zoom_delta(), i.smooth_scroll_delta, i.modifiers.alt));
+    // hold the middle button and drag to slide the timeline
+    let (mid_pressed, mid_down, delta) = ui.ctx().input(|i| (i.pointer.button_pressed(egui::PointerButton::Middle), i.pointer.middle_down(), i.pointer.delta()));
+    if mid_pressed && hover.is_some_and(|p| scroll_rect.contains(p)) {
+        st.panning = true;
+    }
+    if !mid_down {
+        st.panning = false;
+    }
+    if st.panning {
+        st.scroll_x = (st.scroll_x - delta.x).max(0.0);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     if let Some(p) = hover.filter(|p| scroll_rect.contains(*p)) {
         if !ui.ctx().is_pointer_over_area() {
             let mut factor = 1.0;
@@ -1176,7 +1196,9 @@ fn timeline(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Me
             let resp = ui.interact(r, ui.id().with(("clip", c.id)), Sense::click_and_drag());
             let sel = st.selected == Some(c.id);
             let col = clip(c.color);
-            let a = if layer.hidden || layer.muted { 0.45 } else { 1.0 };
+            let pop = crate::anim::value_from(ui.ctx(), egui::Id::new(("clip-in", c.id)), 0.0, 1.0, crate::anim::MED);
+            let r = Rect::from_center_size(r.center(), vec2(r.width(), r.height() * (0.55 + 0.45 * pop)));
+            let a = if layer.hidden || layer.muted { 0.45 } else { 1.0 } * pop;
             let edge = 6.0f32.min(r.width() / 3.0);
             let hp = resp.hover_pos();
             if hp.is_some_and(|p| p.x > r.right() - edge || p.x < r.left() + edge) || st.drag.is_some_and(|d| d.clip == c.id && d.mode != DragMode::Move) {
@@ -1249,8 +1271,9 @@ fn timeline(ui: &mut Ui, st: &mut State, db: &mut Db, idx: usize, media: &mut Me
                     pa.with_clip_rect(r.shrink(2.0).intersect(vis)).text(pos2(r.left().max(vis.left()) + 8.0, r.top() + 9.0), Align2::LEFT_CENTER, &c.title, f(11.0), dim(TEXT, a));
                 }
             }
-            if sel {
-                pa.rect_stroke(r, cr(rad), Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+            let sel_k = crate::anim::flag(ui.ctx(), egui::Id::new(("clip-sel", c.id)), sel, crate::anim::FAST);
+            if sel_k > 0.01 {
+                pa.rect_stroke(r, cr(rad), Stroke::new(1.5, dim(ACCENT, sel_k)), StrokeKind::Inside);
             } else if resp.hovered() {
                 pa.rect_stroke(r, cr(rad), Stroke::new(1.0, Color32::from_white_alpha(50)), StrokeKind::Inside);
             }

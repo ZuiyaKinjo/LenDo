@@ -428,3 +428,23 @@ Add text	เพิ่มข้อความ
 Adds a text clip at the playhead on the selected text layer	เพิ่มคลิปข้อความตรงตำแหน่งปัจจุบันในเลเยอร์ที่เลือก
 Zoom. Ctrl or Alt + mouse wheel over the timeline	ซูม หรือกด Ctrl / Alt แล้วหมุนล้อเมาส์บนไทม์ไลน์
 Hide	ซ่อน
+Search (Ctrl+K)	ค้นหา (Ctrl+K)
+Undone	ย้อนกลับแล้ว
+Nothing to undo	ไม่มีอะไรให้ย้อนกลับ
+Redone	ทำซ้ำแล้ว
+Page	หน้า
+Jump to a page, project, board or client	ไปยังหน้า โปรเจกต์ บอร์ด หรือลูกค้า
+Nothing matches	ไม่พบรายการ
+Enter opens, arrows move, Esc closes	Enter เปิด ลูกศรเลื่อน Esc ปิด
+Quick settings	ตั้งค่าด่วน
+All settings	การตั้งค่าทั้งหมด
+Ctrl+K search · Ctrl+Z undo · Ctrl+1–9 pages	Ctrl+K ค้นหา · Ctrl+Z ย้อนกลับ · Ctrl+1–9 สลับหน้า
+Copied	คัดลอกแล้ว
+Image pasted	วางรูปแล้ว
+Deleted. Ctrl+Z brings it back	ลบแล้ว กด Ctrl+Z เพื่อเอากลับ
+Moved to {}	ย้ายไป {}
+on	เมื่อ
+Song length	ความยาวเพลง
+Minutes:seconds, for example 3:30	นาที:วินาที เช่น 3:30
+Image pasted as a shot	วางรูปเป็นช็อตแล้ว
+Clip deleted. Ctrl+Z brings it back	ลบคลิปแล้ว กด Ctrl+Z เพื่อเอากลับ

@@ -10,6 +10,8 @@ use egui_phosphor::regular as ph;
 
 pub struct State {
     month: NaiveDate,
+    /// month shown before, to slide the right way
+    prev_month: NaiveDate,
     day: NaiveDate,
     draft: String,
     draft_time: String,
@@ -17,7 +19,7 @@ pub struct State {
 }
 impl Default for State {
     fn default() -> Self {
-        Self { month: month_start(today()), day: today(), draft: String::new(), draft_time: String::new(), draft_color: 0 }
+        Self { month: month_start(today()), prev_month: month_start(today()), day: today(), draft: String::new(), draft_time: String::new(), draft_color: 0 }
     }
 }
 
@@ -74,6 +76,16 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
     for (i, n) in names.iter().enumerate() {
         pa.text(pos2(grid.left() + i as f32 * cw + 12.0, grid.top() + head_h / 2.0), Align2::LEFT_CENTER, *n, f(12.0), MUTED);
     }
+    // the month slides in from the side you moved toward
+    let key = st.month.num_days_from_ce() as u64;
+    let k = crate::anim::since(ui.ctx(), egui::Id::new("cal-month"), key, 0.0, crate::anim::MED + 0.04);
+    let dir = if st.month >= st.prev_month { 1.0 } else { -1.0 };
+    if k >= 1.0 {
+        st.prev_month = st.month;
+    }
+    let dx = (1.0 - k) * 32.0 * dir;
+    let mut pa = pa.with_clip_rect(grid.shrink(1.0));
+    pa.set_opacity(0.2 + 0.8 * k);
     let wd = if monday { st.month.weekday().num_days_from_monday() } else { st.month.weekday().num_days_from_sunday() } as i64;
     let first = st.month - Duration::days(wd);
     let weeks = ((wd + days_in_month(st.month) as i64) as f32 / 7.0).ceil() as i64;
@@ -81,7 +93,7 @@ pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
     for w in 0..weeks {
         for d in 0..7 {
             let day = first + Duration::days(w * 7 + d);
-            let r = Rect::from_min_size(pos2(grid.left() + d as f32 * cw, grid.top() + head_h + w as f32 * ch), vec2(cw, ch));
+            let r = Rect::from_min_size(pos2(grid.left() + d as f32 * cw + dx, grid.top() + head_h + w as f32 * ch), vec2(cw, ch));
             let resp = ui.interact(r, ui.id().with(("day", day)), Sense::click());
             let inside = day.month() == st.month.month();
             let sel = st.day == day;

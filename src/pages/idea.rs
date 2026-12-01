@@ -45,12 +45,16 @@ pub struct State {
     drag: Option<Drag>,
     connect_from: Option<u64>,
     copied: Option<Item>,
+    /// world point where a drag-to-size shape started
+    creating: Option<Pos2>,
+    /// smooth zoom: from (zoom, pan) to (zoom, pan)
+    zoom_to: Option<(f32, [f32; 2], f32, [f32; 2])>,
     confirm_delete: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, confirm_delete: false }
+        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, creating: None, zoom_to: None, confirm_delete: false }
     }
 }
 
@@ -278,6 +282,21 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     let pa = ui.painter_at(full);
     pa.rect_filled(full, 0.0, BG);
 
+    if let Some((z0, p0, z1, p1)) = st.zoom_to {
+        let b = &mut db.boards[bi];
+        match crate::anim::from_mark(ui.ctx(), egui::Id::new("idea-zoom"), crate::anim::MED + 0.06) {
+            Some(k) => {
+                b.zoom = z0 + (z1 - z0) * k;
+                b.pan = [p0[0] + (p1[0] - p0[0]) * k, p0[1] + (p1[1] - p0[1]) * k];
+            }
+            None => {
+                b.zoom = z1;
+                b.pan = p1;
+                st.zoom_to = None;
+            }
+        }
+    }
+
     // pan and zoom
     {
         let b = &mut db.boards[bi];
@@ -329,18 +348,68 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         }
     }
 
-    // place with a tool
+    // place with a tool: click for the default size, or drag to draw the size you want
+    let shape_tool = matches!(st.tool, Tool::Sticky | Tool::Text | Tool::Rect | Tool::Ellipse | Tool::Section);
+    let mut placed: Option<Rect> = None;
+    if shape_tool && bg.drag_started_by(egui::PointerButton::Primary) {
+        if let Some(p) = bg.interact_pointer_pos() {
+            st.creating = Some(v.to_world(p));
+        }
+    }
+    if let Some(start) = st.creating {
+        let (ptr, down, shift) = ui.ctx().input(|i| (i.pointer.interact_pos(), i.pointer.primary_down(), i.modifiers.shift));
+        if let Some(p) = ptr {
+            let mut end = v.to_world(p);
+            if shift || st.tool == Tool::Sticky {
+                // square, like the sticky notes
+                let d = (end.x - start.x).abs().max((end.y - start.y).abs());
+                end = pos2(start.x + d * (end.x - start.x).signum(), start.y + d * (end.y - start.y).signum());
+            }
+            let world = Rect::from_two_pos(start, end);
+            let screen = Rect::from_two_pos(v.to_screen(world.min), v.to_screen(world.max));
+            pa.rect_filled(screen, cr(8), dim(ACCENT, 0.08));
+            pa.extend(Shape::dashed_line(&[screen.left_top(), screen.right_top(), screen.right_bottom(), screen.left_bottom(), screen.left_top()], Stroke::new(1.5, ACCENT), 6.0, 4.0));
+            let label = format!("{:.0} × {:.0}", world.width(), world.height());
+            let g = pa.layout_no_wrap(label, mono(11.0), TEXT);
+            let lp = pos2(screen.right() - g.size().x, screen.bottom() + 6.0);
+            pa.rect_filled(Rect::from_min_size(lp, g.size()).expand2(vec2(6.0, 3.0)), cr(4), RAISED_HI);
+            pa.galley(lp, g, TEXT);
+            if !down {
+                placed = Some(world);
+                st.creating = None;
+            }
+        } else if !down {
+            st.creating = None;
+        }
+    }
+    let click_at = if bg.clicked() { bg.interact_pointer_pos().map(|p| v.to_world(p)) } else { None };
     if bg.clicked() {
         st.editing = None;
-        if let Some(p) = bg.interact_pointer_pos() {
-            let w = v.to_world(p);
-            let make = |kind: ItemKind, wh: (f32, f32), text: &str, color: u8| Item { id: 0, kind, x: w.x - wh.0 / 2.0, y: w.y - wh.1 / 2.0, w: wh.0, h: wh.1, color, text: text.into(), image: None };
+    }
+    if click_at.is_some() || placed.is_some() {
+        {
+            let defaults = match st.tool {
+                Tool::Sticky => (200.0, 200.0),
+                Tool::Text => (320.0, 48.0),
+                Tool::Rect => (240.0, 160.0),
+                Tool::Ellipse => (200.0, 200.0),
+                Tool::Section => (720.0, 480.0),
+                _ => (0.0, 0.0),
+            };
+            // tiny drags count as clicks
+            let area = match (placed, click_at) {
+                (Some(r), _) if r.width() >= 16.0 && r.height() >= 16.0 => r,
+                (Some(r), _) => Rect::from_center_size(r.center(), vec2(defaults.0, defaults.1)),
+                (None, Some(w)) => Rect::from_center_size(w, vec2(defaults.0, defaults.1)),
+                _ => Rect::NOTHING,
+            };
+            let make = |kind: ItemKind, text: &str, color: u8| Item { id: 0, kind, x: area.left(), y: area.top(), w: area.width(), h: area.height(), color, text: text.into(), image: None };
             let new = match st.tool {
-                Tool::Sticky => Some(make(ItemKind::Sticky, (200.0, 200.0), "", st.color)),
-                Tool::Text => Some(make(ItemKind::Text, (320.0, 48.0), "", 0)),
-                Tool::Rect => Some(make(ItemKind::Rect, (240.0, 160.0), "", st.color)),
-                Tool::Ellipse => Some(make(ItemKind::Ellipse, (200.0, 200.0), "", st.color)),
-                Tool::Section => Some(make(ItemKind::Section, (720.0, 480.0), crate::i18n::tr("Section"), 7)),
+                Tool::Sticky => Some(make(ItemKind::Sticky, "", st.color)),
+                Tool::Text => Some(make(ItemKind::Text, "", 0)),
+                Tool::Rect => Some(make(ItemKind::Rect, "", st.color)),
+                Tool::Ellipse => Some(make(ItemKind::Ellipse, "", st.color)),
+                Tool::Section => Some(make(ItemKind::Section, crate::i18n::tr("Section"), 7)),
                 _ => None,
             };
             if let Some(mut it) = new {
@@ -368,6 +437,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         if let Some(it) = st.selected.and_then(|id| db.boards[bi].items.iter().find(|i| i.id == id)).cloned() {
             crate::clip::mark_copied(if it.kind == ItemKind::Image { None } else { Some(it.text.as_str()) });
             st.copied = Some(it);
+            crate::overlay::notify(ui.ctx(), ph::COPY, crate::i18n::tr("Copied"));
         }
     }
     if st.editing.is_none() && crate::clip::paste_requested(ui.ctx()) {
@@ -388,6 +458,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 let id = db.id();
                 db.boards[bi].items.push(Item { id, kind: ItemKind::Image, x: at.x - size.x * s / 2.0, y: at.y - size.y * s / 2.0, w: size.x * s, h: size.y * s, image: Some(name), ..Default::default() });
                 st.selected = Some(id);
+                crate::overlay::notify(ui.ctx(), ph::CLIPBOARD, crate::i18n::tr("Image pasted"));
             }
             Some(crate::clip::Pasted::Text(t)) => {
                 let id = db.id();
@@ -427,6 +498,8 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         if !r.intersects(full) {
             continue;
         }
+        let pop = crate::anim::value_from(ui.ctx(), egui::Id::new(("item-in", it.id)), 0.0, 1.0, crate::anim::MED);
+        let r = Rect::from_center_size(r.center(), r.size() * (0.92 + 0.08 * pop));
         let z = v.zoom;
         let editing = st.editing == Some(it.id);
         match it.kind {
@@ -718,6 +791,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 b.items.retain(|x| x.id != id);
                 b.links.retain(|l| l.from != id && l.to != id);
                 st.selected = None;
+                crate::overlay::notify(ui.ctx(), ph::TRASH, crate::i18n::tr("Deleted. Ctrl+Z brings it back"));
             } else if dup {
                 if let Some(mut n) = db.boards[bi].items.iter().find(|x| x.id == id).cloned() {
                     n.id = db.id();
@@ -868,15 +942,24 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
     // zoom, bottom right
     let zoom = db.boards[bi].zoom;
     floating(ui, Rect::from_min_size(pos2(full.right() - 180.0, full.bottom() - 76.0), vec2(160.0, 48.0)), "idea-zoom", |ui| {
+        let start = |st: &mut State, b: &IdeaBoard, z1: f32, p1: [f32; 2], ctx: &egui::Context| {
+            st.zoom_to = Some((b.zoom, b.pan, z1, p1));
+            crate::anim::mark(ctx, egui::Id::new("idea-zoom"));
+        };
         if icon_button(ui, "−", crate::i18n::tr("Zoom out")).clicked() {
-            db.boards[bi].zoom = (zoom / 1.25).max(0.15);
+            let b = &db.boards[bi];
+            start(st, b, (zoom / 1.25).max(0.15), b.pan, ui.ctx());
         }
         ui.label(RichText::new(format!("{:>3.0}%", zoom * 100.0)).font(mono(12.0)).color(TEXT2));
         if icon_button(ui, "+", crate::i18n::tr("Zoom in")).clicked() {
-            db.boards[bi].zoom = (zoom * 1.25).min(4.0);
+            let b = &db.boards[bi];
+            start(st, b, (zoom * 1.25).min(4.0), b.pan, ui.ctx());
         }
         if icon_button(ui, ph::ARROWS_OUT, crate::i18n::tr("Fit everything")).clicked() {
-            fit(&mut db.boards[bi], full);
+            let mut target = db.boards[bi].clone();
+            fit(&mut target, full);
+            let b = &db.boards[bi];
+            start(st, b, target.zoom, target.pan, ui.ctx());
         }
     });
 

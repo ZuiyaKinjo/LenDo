@@ -556,12 +556,17 @@ impl Db {
         }
         let mut next = self.next_id;
         for sb in self.storyboards.iter_mut() {
-            if sb.layers.is_empty() {
+            // older files have `tracks` and one `audio` song; missing `layers` come back as the defaults,
+            // so look at the old fields themselves rather than at whether layers exist
+            if !sb.tracks.is_empty() || sb.layers.is_empty() {
                 let names = if sb.tracks.is_empty() { vec!["Shots".to_string(), "Lyrics".into(), "Notes".into()] } else { std::mem::take(&mut sb.tracks) };
+                sb.layers.clear();
                 for (i, n) in names.iter().enumerate() {
                     next += 1;
                     sb.layers.push(Layer::new(next, n, if i == 0 { LayerKind::Shots } else { LayerKind::Text }));
                 }
+            }
+            {
                 if let Some(a) = sb.audio.take() {
                     next += 1;
                     let mut layer = Layer::new(next, if sb.audio_name.is_empty() { "Song" } else { &sb.audio_name }, LayerKind::Audio);
