@@ -526,6 +526,51 @@ impl Default for Expense {
     }
 }
 
+/// Something to pay later: a subscription or bill that repeats, or a purchase you plan to make.
+/// When its day comes LenDo asks whether you paid; a yes goes into spending.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Upcoming {
+    pub id: u64,
+    pub title: String,
+    pub amount: f64,
+    /// "฿" or "$"; empty means the main currency
+    pub currency: String,
+    pub category: String,
+    /// next time it is due; a planned purchase may have no date
+    pub due: Option<NaiveDate>,
+    /// months between payments: 1 monthly, 12 yearly, 0 once
+    pub every: u32,
+    /// day of the month it falls on, so short months do not shift it for good
+    pub day: u32,
+    pub paused: bool,
+    /// "not yet" was answered on this day; ask again the day after
+    pub snoozed: Option<NaiveDate>,
+    pub note: String,
+}
+impl Default for Upcoming {
+    fn default() -> Self {
+        Self { id: 0, title: String::new(), amount: 0.0, currency: String::new(), category: "Bills".into(), due: Some(today()), every: 1, day: today().day(), paused: false, snoozed: None, note: String::new() }
+    }
+}
+impl Upcoming {
+    /// The next due date after this one, keeping the original day of the month.
+    pub fn next_due(&self) -> Option<NaiveDate> {
+        let d = self.due?;
+        if self.every == 0 {
+            return None;
+        }
+        let m = d.year() * 12 + d.month0() as i32 + self.every as i32;
+        let (y, mo) = (m.div_euclid(12), m.rem_euclid(12) as u32 + 1);
+        let last = (28..=31).rev().find(|dd| NaiveDate::from_ymd_opt(y, mo, *dd).is_some()).unwrap_or(28);
+        NaiveDate::from_ymd_opt(y, mo, self.day.clamp(1, last))
+    }
+    /// Due now and not waved off for today.
+    pub fn asking(&self, t: NaiveDate) -> bool {
+        !self.paused && self.due.is_some_and(|d| d <= t) && self.snoozed != Some(t)
+    }
+}
+
 /// A bigger goal broken into steps: a channel relaunch, a portfolio reel, learning a tool.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -638,6 +683,7 @@ pub struct Db {
     pub boards: Vec<IdeaBoard>,
     pub library: Vec<LibItem>,
     pub expenses: Vec<Expense>,
+    pub upcoming: Vec<Upcoming>,
     pub plans: Vec<Plan>,
     pub time_logs: Vec<TimeLog>,
     /// (project id, start timestamp) while a timer runs
@@ -667,6 +713,30 @@ impl Db {
     /// Currency symbol a project is priced in.
     pub fn cur_of(&self, p: &Project) -> String {
         if p.currency.is_empty() { self.settings.currency.clone() } else { p.currency.clone() }
+    }
+
+    /// Pay an upcoming item: record it as spending today and move it to its next date.
+    /// A one-time purchase leaves the list.
+    pub fn pay_upcoming(&mut self, id: u64) {
+        let Some(i) = self.upcoming.iter().position(|u| u.id == id) else { return };
+        let u = self.upcoming[i].clone();
+        let eid = self.id();
+        self.expenses.push(Expense { id: eid, date: today(), title: u.title.clone(), amount: u.amount, currency: u.currency.clone(), category: u.category.clone(), note: String::new() });
+        self.skip_upcoming(id);
+    }
+
+    /// Move to the next date without spending anything (or drop a one-time item).
+    pub fn skip_upcoming(&mut self, id: u64) {
+        let Some(i) = self.upcoming.iter().position(|u| u.id == id) else { return };
+        match self.upcoming[i].next_due() {
+            Some(n) => {
+                self.upcoming[i].due = Some(n);
+                self.upcoming[i].snoozed = None;
+            }
+            None => {
+                self.upcoming.remove(i);
+            }
+        }
     }
 
     /// Any amount in the main currency.

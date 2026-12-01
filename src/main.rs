@@ -643,6 +643,9 @@ impl eframe::App for App {
         if let Some((kind, doc, at)) = nav.pop_ref.take() {
             refs::open(ctx, &mut self.db, kind, doc, at);
         }
+        if !presenting {
+            pages::earnings::ask_due(ctx, &mut self.db);
+        }
         self.palette.show(ctx, &self.db, &mut nav);
         self.apply_nav(nav);
         overlay::show_notices(ctx);

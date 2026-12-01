@@ -603,3 +603,36 @@ Boxes	กล่อง
 How much of the graphite page covers the background	พื้นหน้าสีเทาเข้มบังพื้นหลังมากแค่ไหน
 Opacity of cards, panels and toolbars. Over an image, what shows through them is blurred by Box blur.	ความทึบของการ์ด แผง และแถบเครื่องมือ ถ้าพื้นหลังเป็นรูป สิ่งที่มองทะลุจะเบลอตามค่า เบลอกล่อง
 Left this month	คงเหลือเดือนนี้
+{} in bills still to come this month	บิลที่ยังต้องจ่ายในเดือนนี้ {}
+Once	ครั้งเดียว
+Every month	ทุกเดือน
+Every 3 months	ทุก 3 เดือน
+Every 6 months	ทุก 6 เดือน
+Every year	ทุกปี
+Repeats	จ่ายประจำ
+Want to buy	อยากซื้อ
+Due today	ครบกำหนดวันนี้
+Coming up	รายการที่จะถึง
+{} a month in subscriptions · {} planned	ค่าสมาชิก {} ต่อเดือน · วางแผนซื้อ {}
+Subscriptions, bills and things you want to buy. On the day, LenDo asks if you paid; a yes goes into spending.	ค่าสมาชิก บิล และของที่อยากซื้อ เมื่อถึงวัน LenDo จะถามว่าจ่ายแล้วหรือยัง ถ้าจ่ายแล้วจะบันทึกเป็นรายจ่าย
+Netflix, rent, a new tablet	Netflix ค่าเช่า แท็บเล็ตใหม่
+Added to coming up	เพิ่มในรายการที่จะถึงแล้ว
+Nothing coming up. Add a subscription like Adobe or Spotify, rent, or something you are saving for	ยังไม่มีรายการ เพิ่มค่าสมาชิกอย่าง Adobe หรือ Spotify ค่าเช่า หรือของที่กำลังเก็บเงินซื้อ
+Some day	สักวัน
+Bought	ซื้อแล้ว
+Bought it	ซื้อแล้ว
+Paid it	จ่ายแล้ว
+Skip this time	ข้ามครั้งนี้
+Resume	ทำต่อ
+{} added to spending	เพิ่ม {} ในรายจ่ายแล้ว
+Double-click or right-click an item to change, skip or pause it	ดับเบิลคลิกหรือคลิกขวาที่รายการเพื่อแก้ไข ข้าม หรือพักไว้
+Time to buy this?	ถึงเวลาซื้อแล้วหรือยัง
+Payment due	ถึงกำหนดจ่าย
+1 of {}	1 จาก {}
+Did you buy it? It will be added to this month's spending.	ซื้อแล้วหรือยัง จะถูกบันทึกในรายจ่ายเดือนนี้
+Did you pay it? It will be added to this month's spending and come back next time.	จ่ายแล้วหรือยัง จะถูกบันทึกในรายจ่ายเดือนนี้ และจะเตือนอีกครั้งรอบหน้า
+I bought it	ซื้อแล้ว
+I paid it	จ่ายแล้ว
+Not yet	ยังไม่ได้จ่าย
+Remove it	ลบออก
+Not yet asks again tomorrow	ถ้ายังไม่จ่าย จะถามอีกครั้งพรุ่งนี้
