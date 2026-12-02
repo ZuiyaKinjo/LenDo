@@ -217,7 +217,7 @@ fn thumb(ui: &mut Ui, r: Rect, sb: &Storyboard, media: &mut Media, audio: &mut A
         let fr = Rect::from_min_size(pos2(strip.left() + i as f32 * (fw + gap), strip.center().y - fh / 2.0), vec2(fw, fh));
         match shots.get(i) {
             Some(c) => {
-                if let Some(tex) = c.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) {
+                if let Some(tex) = c.image.as_ref().and_then(|n| media.thumb(ui.ctx(), n)) {
                     let (dst, uv) = fit_rect(fr, tex.size_vec2(), true);
                     pa.add(egui::Shape::Rect(egui::epaint::RectShape::filled(dst, cr(4), Color32::WHITE).with_texture(tex.id(), uv)));
                 } else {

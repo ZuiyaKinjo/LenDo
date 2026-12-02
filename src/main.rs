@@ -13,6 +13,7 @@ mod media;
 mod menu;
 mod overlay;
 mod player;
+mod crash;
 mod links;
 mod snap;
 mod refs;
@@ -146,8 +147,11 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        crash::step("window open, loading fonts");
         install(&cc.egui_ctx);
+        crash::step("loading your data");
         let (db, error) = Db::load();
+        crash::step("data loaded");
         let last_json = if error.is_none() && data::data_file().exists() { db.to_json() } else { String::new() };
         let mut app = Self {
             db,
@@ -194,6 +198,12 @@ impl App {
             }),
         };
         app.touch_docs();
+        crash::step("account and data ready");
+        // the last start froze before showing anything: leave the floating reference windows closed
+        if crash::last_start_failed() {
+            app.db.settings.refs.clear();
+            crash::step("last start did not finish: opening without reference windows");
+        }
         // `lendo --page queue` opens straight on a page
         let args: Vec<String> = std::env::args().collect();
         if let Some(name) = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)) {
@@ -1083,6 +1093,7 @@ impl Color32Ext {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crash::frame_done();
         i18n::set_lang(self.lang_override.as_deref().unwrap_or(&self.db.settings.language));
         anim::set_motion(self.db.settings.motion);
         if self.page != Page::Storyboard {
@@ -1235,6 +1246,7 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    crash::install();
     let icon = {
         let img = image::load_from_memory(include_bytes!("../assets/lendo.png")).map(|i| i.thumbnail(128, 128).to_rgba8());
         match img {
@@ -1251,5 +1263,16 @@ fn main() -> eframe::Result {
         persist_window: true,
         ..Default::default()
     };
-    eframe::run_native(crate::i18n::tr("LenDo"), options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    crash::step("opening the window");
+    let out = eframe::run_native(crate::i18n::tr("LenDo"), options, Box::new(|cc| Ok(Box::new(App::new(cc)))));
+    // the window could not start at all (often the graphics driver): say so instead of vanishing
+    if let Err(e) = &out {
+        crash::step(&format!("could not open: {e}"));
+        let _ = std::fs::write(crash::report_file(), format!("LenDo {} could not open its window: {e}\n", env!("CARGO_PKG_VERSION")));
+        crash::tell(&format!(
+            "LenDo could not open its window:\n{e}\n\nUpdating the graphics driver usually fixes this. A report was saved to:\n{}",
+            crash::report_file().display()
+        ));
+    }
+    out
 }

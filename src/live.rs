@@ -16,7 +16,10 @@ use tungstenite::{Message, WebSocket};
 /// Someone else on the same document.
 #[derive(Clone, Debug)]
 pub struct Peer {
+    /// the person's account
     pub id: String,
+    /// this one open window: the same person on the website and in the app are two of these
+    pub sid: String,
     pub name: String,
     /// board world position, or slide position on decks
     pub x: f32,
@@ -25,6 +28,8 @@ pub struct Peer {
     pub slide: i64,
     /// the pointer is over the canvas right now
     pub inside: bool,
+    /// what they have selected: board items, or design elements on `slide`
+    pub sel: Vec<u64>,
     pub seen: Instant,
 }
 
@@ -33,7 +38,7 @@ struct Live {
     peers: Arc<Mutex<HashMap<String, Peer>>>,
     touched: Instant,
     last_send: Option<Instant>,
-    last_sent: Option<(f32, f32, i64, bool)>,
+    last_sent: Option<(f32, f32, i64, bool, Vec<u64>)>,
 }
 
 static LIVE: OnceLock<Mutex<HashMap<String, Live>>> = OnceLock::new();
@@ -56,6 +61,15 @@ fn me() -> Option<(String, String, String, String, String)> {
     ME.get_or_init(|| Mutex::new(None)).lock().ok().and_then(|m| m.clone())
 }
 
+/// This window's own id, so your pointer on the website shows here even on the same account.
+fn session_id() -> &'static str {
+    static SID: OnceLock<String> = OnceLock::new();
+    SID.get_or_init(|| {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        format!("app-{:x}-{:x}", n, std::process::id())
+    })
+}
+
 /// A steady color per person, from the clip palette.
 pub fn color_of(id: &str) -> eframe::egui::Color32 {
     let h = id.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
@@ -63,8 +77,8 @@ pub fn color_of(id: &str) -> eframe::egui::Color32 {
 }
 
 /// Call every frame while a shared document is open, with the pointer's position on it
-/// (or `None` when the pointer is elsewhere). Starts the connection the first time.
-pub fn here(doc: &str, pos: Option<(f32, f32)>, slide: i64) {
+/// (or `None` when the pointer is elsewhere) and what is selected. Starts the connection the first time.
+pub fn here(doc: &str, pos: Option<(f32, f32)>, slide: i64, sel: &[u64]) {
     let Ok(mut map) = live().lock() else { return };
     if !map.contains_key(doc) {
         let Some(me) = me() else { return };
@@ -77,14 +91,17 @@ pub fn here(doc: &str, pos: Option<(f32, f32)>, slide: i64) {
     }
     let Some(l) = map.get_mut(doc) else { return };
     l.touched = Instant::now();
-    let now = (pos.map(|p| p.0).unwrap_or(0.0), pos.map(|p| p.1).unwrap_or(0.0), slide, pos.is_some());
-    let moved = l.last_sent.is_none_or(|s| s != now);
-    // ~15 a second while moving, and a heartbeat every 2 s so others know you are here
-    let due = l.last_send.is_none_or(|t| (moved && t.elapsed() > Duration::from_millis(66)) || t.elapsed() > Duration::from_secs(2));
+    // keep the last spot when the pointer leaves, so the selection stays where it was
+    let last = l.last_sent.as_ref().map(|s| (s.0, s.1)).unwrap_or((0.0, 0.0));
+    let now = (pos.map(|p| p.0).unwrap_or(last.0), pos.map(|p| p.1).unwrap_or(last.1), slide, pos.is_some(), sel.to_vec());
+    let moved = l.last_sent.as_ref().is_none_or(|s| *s != now);
+    let picked = l.last_sent.as_ref().is_some_and(|s| s.4 != now.4);
+    // ~15 a second while moving, at once when the selection changes, and a heartbeat every 2 s
+    let due = l.last_send.is_none_or(|t| picked || (moved && t.elapsed() > Duration::from_millis(66)) || t.elapsed() > Duration::from_secs(2));
     if due {
         l.last_send = Some(Instant::now());
+        let _ = l.tx.send(json!({ "x": now.0, "y": now.1, "slide": slide, "inside": now.3, "sel": now.4 }));
         l.last_sent = Some(now);
-        let _ = l.tx.send(json!({ "x": now.0, "y": now.1, "slide": slide, "inside": now.3 }));
     }
 }
 
@@ -182,6 +199,7 @@ fn run(doc: String, me: (String, String, String, String, String), rx: Receiver<V
                 }
             }
             if let Some(mut v) = latest {
+                v["sid"] = json!(session_id());
                 v["id"] = json!(my_id);
                 v["name"] = json!(my_name);
                 let msg = json!({ "topic": topic, "event": "broadcast", "payload": { "type": "broadcast", "event": "cursor", "payload": v }, "ref": next_ref() });
@@ -216,10 +234,14 @@ fn run(doc: String, me: (String, String, String, String, String), rx: Receiver<V
                     if v["event"] == "broadcast" {
                         let p = &v["payload"]["payload"];
                         let id = p["id"].as_str().unwrap_or("").to_string();
-                        if id.is_empty() || id == my_id {
+                        // older versions send no window id: they are one per person
+                        let sid = p["sid"].as_str().map(str::to_string).unwrap_or_else(|| id.clone());
+                        if id.is_empty() || sid == session_id() || (p["sid"].is_null() && id == my_id) {
                             continue;
                         }
                         let peer = Peer {
+                            sid: sid.clone(),
+                            sel: p["sel"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().or_else(|| x.as_f64().map(|f| f as u64))).collect()).unwrap_or_default(),
                             id: id.clone(),
                             name: p["name"].as_str().unwrap_or("").to_string(),
                             x: p["x"].as_f64().unwrap_or(0.0) as f32,
@@ -229,7 +251,7 @@ fn run(doc: String, me: (String, String, String, String, String), rx: Receiver<V
                             seen: Instant::now(),
                         };
                         if let Ok(mut m) = peers.lock() {
-                            m.insert(id, peer);
+                            m.insert(sid, peer);
                         }
                     }
                 }
@@ -254,10 +276,21 @@ pub fn draw_cursor(pa: &eframe::egui::Painter, at: eframe::egui::Pos2, name: &st
     let _ = Align2::LEFT_TOP;
 }
 
+/// Outline what someone else has selected, in their color, with their name on top.
+pub fn draw_selection(pa: &eframe::egui::Painter, r: eframe::egui::Rect, name: &str, color: eframe::egui::Color32) {
+    use eframe::egui::{Rect, Stroke, StrokeKind, pos2, vec2};
+    pa.rect_stroke(r.expand(3.0), crate::theme::cr(6), Stroke::new(2.0, color), StrokeKind::Outside);
+    let g = pa.layout_no_wrap(name.to_string(), crate::theme::fm(11.0), crate::theme::ink_on(color));
+    let tag = Rect::from_min_size(pos2(r.left() - 3.0, r.top() - 7.0 - g.size().y - 6.0), g.size() + vec2(10.0, 6.0));
+    pa.rect_filled(tag, crate::theme::cr(4), color);
+    pa.galley(tag.min + vec2(5.0, 3.0), g, crate::theme::ink_on(color));
+}
+
 /// Small faces of everyone else on the document, for a top bar. Hover shows their names.
 pub fn faces(ui: &mut eframe::egui::Ui, doc: &str) {
     use eframe::egui::{Align2, Sense, Stroke, vec2};
-    let people = peers(doc);
+    let mut people = peers(doc);
+    people.dedup_by(|a, b| a.id == b.id);
     if people.is_empty() {
         return;
     }

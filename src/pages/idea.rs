@@ -370,7 +370,7 @@ fn mini_map(ui: &mut Ui, r: Rect, b: &IdeaBoard, media: &mut Media) {
                 }
             }
             ItemKind::Image => {
-                if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) {
+                if let Some(tex) = it.image.as_ref().and_then(|n| media.thumb(ui.ctx(), n)) {
                     let (dst, uv) = image_uv(it, ir, tex.size_vec2());
                     pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, cr(2), Color32::WHITE).with_texture(tex.id(), uv)));
                 } else {
@@ -1356,10 +1356,23 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         crate::live::here(&doc, hover.map(|p| {
             let w = v.to_world(p);
             (w.x, w.y)
-        }), -1);
-        for p in crate::live::peers(&doc).into_iter().filter(|p| p.inside) {
+        }), -1, &st.sel_ids());
+        let peers = crate::live::peers(&doc);
+        // what others have selected, outlined in their color with their name
+        for p in &peers {
+            for id in &p.sel {
+                if let Some(it) = db.boards[bi].items.iter().find(|i| i.id == *id) {
+                    let b = bounds(it);
+                    let r = Rect::from_min_max(v.to_screen(b.min), v.to_screen(b.max));
+                    if r.intersects(full) {
+                        crate::live::draw_selection(&pa, r, &p.name, crate::live::color_of(&p.id));
+                    }
+                }
+            }
+        }
+        for p in peers.into_iter().filter(|p| p.inside) {
             let target = v.to_screen(pos2(p.x, p.y));
-            let at = crate::anim::pos(ui.ctx(), egui::Id::new(("peer-cursor", p.id.as_str())), target, 0.1);
+            let at = crate::anim::pos(ui.ctx(), egui::Id::new(("peer-cursor", p.sid.as_str())), target, 0.1);
             if full.contains(at) {
                 crate::live::draw_cursor(&pa, at, &p.name, crate::live::color_of(&p.id));
             }
@@ -2950,7 +2963,7 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
             }
             ItemKind::Image => {
                 let tint = Color32::WHITE.gamma_multiply(a);
-                if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ctx, n)) {
+                if let Some(tex) = it.image.as_ref().and_then(|n| media.for_size(ctx, n, r.width().max(r.height()))) {
                     let (dst, uv) = image_uv(it, r, tex.size_vec2());
                     if ang == 0.0 && !it.flip_x && !it.flip_y {
                         pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, crf(round), tint).with_texture(tex.id(), uv)));

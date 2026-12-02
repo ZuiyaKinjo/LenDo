@@ -1,19 +1,67 @@
 //! Imported images: copied into %APPDATA%\LenDo\media and turned into textures on demand.
 //!
 //! Big photos are shrunk on the way in (at most 2560 px on the long side), and every image is
-//! decoded on a background thread, so a 16 MB picture never freezes the board while it loads.
+//! decoded on a few background workers, newest request first, so a board full of pictures never
+//! freezes the window or eats all the memory at once. Pictures that are small on screen (zoomed
+//! out boards, gallery previews) use a small copy.
 
 use crate::data::{media_dir, now_ts};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Long side kept for imported pictures. Plenty for references and slides.
 pub const MAX_SIDE: u32 = 2560;
 
 /// Every frame of an animated GIF and how long it shows, in seconds.
 type Frames = Vec<(TextureHandle, f32)>;
+
+/// How big a decoded copy may be: still pictures, GIF frames, and how many GIF frames.
+#[derive(Clone, Copy)]
+struct Size {
+    still: u32,
+    frame: u32,
+    frames: usize,
+}
+const FULL: Size = Size { still: 2048, frame: 480, frames: 120 };
+const SMALL: Size = Size { still: 320, frame: 240, frames: 48 };
+/// On screen at this many pixels or fewer, the small copy is enough.
+const SMALL_PX: f32 = 300.0;
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Decoding work, done by three workers. The newest request goes first: it is what is on screen.
+fn run_job(job: Job) {
+    static POOL: OnceLock<Arc<(Mutex<VecDeque<Job>>, Condvar)>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let p = Arc::new((Mutex::new(VecDeque::<Job>::new()), Condvar::new()));
+        for k in 0..3 {
+            let p = p.clone();
+            let _ = std::thread::Builder::new().name(format!("lendo-decode-{k}")).spawn(move || {
+                loop {
+                    let job = {
+                        let (q, cv) = &*p;
+                        let mut q = q.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(j) = q.pop_back() {
+                                break j;
+                            }
+                            q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    // a broken file must not take the worker down with it
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            });
+        }
+        p
+    });
+    let (q, cv) = &**pool;
+    q.lock().unwrap_or_else(|e| e.into_inner()).push_back(job);
+    cv.notify_one();
+}
 
 #[derive(Default)]
 pub struct Media {
@@ -149,19 +197,46 @@ impl Media {
     /// The texture for a stored image. The first call starts decoding in the background and
     /// returns None; the picture shows up a moment later.
     pub fn texture(&mut self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
-        self.collect();
-        if let Some(t) = self.cache.get(name) {
-            return self.frame(ctx, name).or_else(|| t.clone());
+        self.request(ctx, name.to_string(), media_dir().join(name), FULL)
+    }
+
+    /// A small copy of a stored image, for previews and pictures that are small on screen.
+    pub fn thumb(&mut self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
+        self.request(ctx, format!("thumb:{name}"), media_dir().join(name), SMALL)
+    }
+
+    /// The copy that suits a picture drawn `px` pixels wide (or tall) on screen. While the
+    /// right one loads, whichever copy is already there stands in.
+    pub fn for_size(&mut self, ctx: &egui::Context, name: &str, px: f32) -> Option<TextureHandle> {
+        let small = format!("thumb:{name}");
+        if px <= SMALL_PX {
+            self.thumb(ctx, name).or_else(|| self.peek(ctx, name))
+        } else {
+            self.texture(ctx, name).or_else(|| self.peek(ctx, &small))
         }
-        if self.loading.insert(name.to_string()) {
-            let (ready, ctx2, n) = (self.ready.clone(), ctx.clone(), name.to_string());
-            std::thread::spawn(move || {
-                let (t, frames) = load(&ctx2, &n);
+    }
+
+    /// A texture that is already decoded, without starting anything.
+    fn peek(&mut self, ctx: &egui::Context, key: &str) -> Option<TextureHandle> {
+        self.collect();
+        let t = self.cache.get(key)?.clone();
+        self.frame(ctx, key).or(t)
+    }
+
+    fn request(&mut self, ctx: &egui::Context, key: String, path: PathBuf, size: Size) -> Option<TextureHandle> {
+        self.collect();
+        if let Some(t) = self.cache.get(&key) {
+            return self.frame(ctx, &key).or_else(|| t.clone());
+        }
+        if self.loading.insert(key.clone()) {
+            let (ready, ctx2) = (self.ready.clone(), ctx.clone());
+            run_job(Box::new(move || {
+                let (t, frames) = decode_file(&ctx2, &path, &key, size);
                 if let Ok(mut r) = ready.lock() {
-                    r.push((n, t, frames));
+                    r.push((key, t, frames));
                 }
                 ctx2.request_repaint();
-            });
+            }));
         }
         None
     }
@@ -170,22 +245,7 @@ impl Media {
 impl Media {
     /// Like `texture`, for any file on disk (Library thumbnails and previews).
     pub fn texture_path(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
-        let key = format!("path:{}", path.display());
-        self.collect();
-        if let Some(t) = self.cache.get(&key) {
-            return self.frame(ctx, &key).or_else(|| t.clone());
-        }
-        if self.loading.insert(key.clone()) {
-            let (ready, ctx2, p) = (self.ready.clone(), ctx.clone(), path.to_path_buf());
-            std::thread::spawn(move || {
-                let (t, frames) = load_path(&ctx2, &p, &key);
-                if let Ok(mut r) = ready.lock() {
-                    r.push((key, t, frames));
-                }
-                ctx2.request_repaint();
-            });
-        }
-        None
+        self.request(ctx, format!("path:{}", path.display()), path.to_path_buf(), FULL)
     }
 
     /// Forget a file's texture so a changed file is read again.
@@ -196,27 +256,19 @@ impl Media {
     }
 }
 
-fn load_path(ctx: &egui::Context, path: &Path, key: &str) -> (Option<TextureHandle>, Frames) {
-    decode_file(ctx, path, key)
-}
-
-fn load(ctx: &egui::Context, name: &str) -> (Option<TextureHandle>, Frames) {
-    decode_file(ctx, &media_dir().join(name), name)
-}
-
-/// A still picture, or every frame of an animated GIF. The file's real format wins over its
-/// extension (shared images may be re-encoded). Nothing bigger than 2048 px is kept, and GIF
-/// frames stay under 720 px so a long animation does not eat memory.
-fn decode_file(ctx: &egui::Context, path: &Path, key: &str) -> (Option<TextureHandle>, Frames) {
+/// A still picture, or the frames of an animated GIF. The file's real format wins over its
+/// extension (shared images may be re-encoded). Sizes stay within `size`, so a long animation
+/// or a board full of photos does not eat all the memory or the graphics card.
+fn decode_file(ctx: &egui::Context, path: &Path, key: &str, size: Size) -> (Option<TextureHandle>, Frames) {
     let Ok(bytes) = std::fs::read(path) else { return (None, vec![]) };
     if is_gif(&bytes) {
-        let frames = gif_frames(ctx, &bytes, key);
+        let frames = gif_frames(ctx, &bytes, key, size);
         if frames.len() > 1 {
             return (frames.first().map(|f| f.0.clone()), frames);
         }
     }
     let Some(img) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok().and_then(|r| r.decode().ok()) else { return (None, vec![]) };
-    let img = if img.width().max(img.height()) > 2048 { img.thumbnail(2048, 2048) } else { img };
+    let img = if img.width().max(img.height()) > size.still { img.thumbnail(size.still, size.still) } else { img };
     (Some(ctx.load_texture(key, color(&img.to_rgba8()), TextureOptions::LINEAR)), vec![])
 }
 
@@ -224,21 +276,40 @@ fn color(rgba: &image::RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
 }
 
-fn gif_frames(ctx: &egui::Context, bytes: &[u8], key: &str) -> Frames {
+fn gif_frames(ctx: &egui::Context, bytes: &[u8], key: &str, size: Size) -> Frames {
     use image::AnimationDecoder;
     let Ok(dec) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)) else { return vec![] };
-    let mut out = vec![];
-    for (k, fr) in dec.into_frames().take(300).enumerate() {
+    // frames are kept small; a long GIF keeps every second (then fourth...) frame, each shown longer
+    let mut kept: Vec<(ColorImage, f32)> = vec![];
+    let mut step = 1usize;
+    for (k, fr) in dec.into_frames().take(1200).enumerate() {
         let Ok(fr) = fr else { break };
         let (n, d) = fr.delay().numer_denom_ms();
         // browsers treat very short delays as 0.1 s; do the same so GIFs play at their usual speed
         let secs = if d == 0 || n == 0 { 0.1 } else { n as f32 / d as f32 / 1000.0 };
         let secs = if secs < 0.02 { 0.1 } else { secs };
+        if k % step != 0 {
+            if let Some(last) = kept.last_mut() {
+                last.1 += secs;
+            }
+            continue;
+        }
         let buf = fr.into_buffer();
-        let buf = if buf.width().max(buf.height()) > 720 { image::DynamicImage::ImageRgba8(buf).thumbnail(720, 720).to_rgba8() } else { buf };
-        out.push((ctx.load_texture(format!("{key}#{k}"), color(&buf), TextureOptions::LINEAR), secs));
+        let buf = if buf.width().max(buf.height()) > size.frame { image::DynamicImage::ImageRgba8(buf).thumbnail(size.frame, size.frame).to_rgba8() } else { buf };
+        kept.push((color(&buf), secs));
+        if kept.len() >= size.frames {
+            // halve: merge each pair, and from now on keep only every other frame
+            let mut merged = Vec::with_capacity(kept.len() / 2 + 1);
+            let mut it = kept.into_iter();
+            while let Some((img, a)) = it.next() {
+                let b = it.next().map(|x| x.1).unwrap_or(0.0);
+                merged.push((img, a + b));
+            }
+            kept = merged;
+            step *= 2;
+        }
     }
-    out
+    kept.into_iter().enumerate().map(|(k, (img, secs))| (ctx.load_texture(format!("{key}#{k}"), img, TextureOptions::LINEAR), secs)).collect()
 }
 
 /// Fit `tex` inside `rect` keeping its aspect (contain) or filling it (cover).

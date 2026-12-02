@@ -587,7 +587,7 @@ pub fn paint_slide(ui: &mut Ui, rect: Rect, slide: &Slide, media: &mut Media, sk
                 pa.galley(pos2(x, r.top()), g, c32(e.fill));
             }
             ElKind::Image => {
-                if let Some(tex) = e.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) {
+                if let Some(tex) = e.image.as_ref().and_then(|n| media.for_size(ui.ctx(), n, r.width().max(r.height()))) {
                     let (dst, uv) = fit_rect(r, tex.size_vec2(), true);
                     pa.add(egui::Shape::Rect(egui::epaint::RectShape::filled(dst, rad, Color32::WHITE).with_texture(tex.id(), uv)));
                 } else {
@@ -956,10 +956,19 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
         crate::live::here(&doc, hover.map(|p| {
             let q = pointer_slide(p);
             (q.x, q.y)
-        }), st.slide as i64);
-        for p in crate::live::peers(&doc).into_iter().filter(|p| p.inside && p.slide == st.slide as i64) {
+        }), st.slide as i64, &st.selected.into_iter().collect::<Vec<_>>());
+        let peers = crate::live::peers(&doc);
+        for p in peers.iter().filter(|p| p.slide == st.slide as i64) {
+            for id in &p.sel {
+                if let Some(e) = db.decks[di].slides.get(st.slide).and_then(|sl| sl.elements.iter().find(|e| e.id == *id)) {
+                    let r = Rect::from_min_size(pos2(rect.left() + e.x * s, rect.top() + e.y * s), vec2(e.w * s, e.h * s));
+                    crate::live::draw_selection(ui.painter(), r, &p.name, crate::live::color_of(&p.id));
+                }
+            }
+        }
+        for p in peers.into_iter().filter(|p| p.inside && p.slide == st.slide as i64) {
             let target = pos2(rect.left() + p.x * s, rect.top() + p.y * s);
-            let at = crate::anim::pos(ui.ctx(), egui::Id::new(("peer-cursor", p.id.as_str())), target, 0.1);
+            let at = crate::anim::pos(ui.ctx(), egui::Id::new(("peer-cursor", p.sid.as_str())), target, 0.1);
             if stage.contains(at) {
                 crate::live::draw_cursor(ui.painter(), at, &p.name, crate::live::color_of(&p.id));
             }
