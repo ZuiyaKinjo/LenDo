@@ -250,7 +250,60 @@ fn new_token() -> String {
     out
 }
 
+/// A change that came from someone else. Undo history takes it in too, so Ctrl+Z only
+/// takes back your own edits and never someone else's.
+pub enum Remote {
+    Board(u64, Vec<(String, Option<Value>)>),
+    Deck(u64, Vec<(String, Option<Value>)>),
+    NewBoard(IdeaBoard),
+    NewDeck(Deck),
+}
+
+/// Lay a change from someone else over a copy of the data (an undo snapshot).
+pub fn rebase(db: &mut Db, r: &Remote) {
+    let patch = |ents: &mut Ents, p: &[(String, Option<Value>)]| {
+        for (k, v) in p {
+            match v {
+                Some(v) => {
+                    ents.insert(k.clone(), v.clone());
+                }
+                None => {
+                    ents.remove(k);
+                }
+            }
+        }
+    };
+    match r {
+        Remote::Board(id, p) => {
+            if let Some(b) = db.boards.iter_mut().find(|b| b.id == *id) {
+                let mut ents = board_ents(b);
+                patch(&mut ents, p);
+                apply_board(b, &ents);
+            }
+        }
+        Remote::Deck(id, p) => {
+            if let Some(d) = db.decks.iter_mut().find(|d| d.id == *id) {
+                let mut ents = deck_ents(d);
+                patch(&mut ents, p);
+                apply_deck(d, &ents);
+            }
+        }
+        Remote::NewBoard(b) => {
+            if !db.boards.iter().any(|x| x.id == b.id) {
+                db.boards.push(b.clone());
+            }
+        }
+        Remote::NewDeck(d) => {
+            if !db.decks.iter().any(|x| x.id == d.id) {
+                db.decks.push(d.clone());
+            }
+        }
+    }
+}
+
 pub struct Cloud {
+    /// changes from others since the app last looked, for the undo history
+    pub remote: Vec<Remote>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     docs: HashMap<String, DocState>,
@@ -265,7 +318,7 @@ pub struct Cloud {
 impl Default for Cloud {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, docs: HashMap::new(), listing: false, last_list: None, dialog: None, error: None, notice: None, creating: HashSet::new() }
+        Self { remote: vec![], tx, rx, docs: HashMap::new(), listing: false, last_list: None, dialog: None, error: None, notice: None, creating: HashSet::new() }
     }
 }
 
@@ -572,6 +625,7 @@ impl Cloud {
                 };
                 let mut merged = local_ents.clone();
                 let mut applied = false;
+                let mut patch: Vec<(String, Option<Value>)> = vec![];
                 for row in rows {
                     let remote = if row.deleted { None } else { Some(row.data) };
                     let snap = st.snapshot.get(&row.id).cloned();
@@ -583,6 +637,7 @@ impl Cloud {
                     if mine != snap && !first {
                         continue;
                     }
+                    patch.push((row.id.clone(), remote.clone()));
                     match &remote {
                         Some(v) => {
                             merged.insert(row.id.clone(), v.clone());
@@ -600,11 +655,13 @@ impl Cloud {
                         BOARD => {
                             if let Some(b) = db.boards.iter_mut().find(|b| b.cloud.as_ref().is_some_and(|c| c.doc == doc)) {
                                 apply_board(b, &merged);
+                                self.remote.push(Remote::Board(b.id, patch));
                             }
                         }
                         _ => {
                             if let Some(d) = db.decks.iter_mut().find(|d| d.cloud.as_ref().is_some_and(|c| c.doc == doc)) {
                                 apply_deck(d, &merged);
+                                self.remote.push(Remote::Deck(d.id, patch));
                             }
                         }
                     }
@@ -756,9 +813,13 @@ impl Cloud {
                 let id = db.id();
                 let cref = Some(CloudRef { doc: d.id.clone(), role, owner_name: owner_name.clone(), members });
                 if d.kind == BOARD {
-                    db.boards.push(IdeaBoard { id, name: d.title.clone(), cloud: cref, ..Default::default() });
+                    let b = IdeaBoard { id, name: d.title.clone(), cloud: cref, ..Default::default() };
+                    self.remote.push(Remote::NewBoard(b.clone()));
+                    db.boards.push(b);
                 } else {
-                    db.decks.push(Deck { id, name: d.title.clone(), cloud: cref, created: crate::data::now_ts(), updated: crate::data::now_ts(), ..Default::default() });
+                    let x = Deck { id, name: d.title.clone(), cloud: cref, created: crate::data::now_ts(), updated: crate::data::now_ts(), ..Default::default() };
+                    self.remote.push(Remote::NewDeck(x.clone()));
+                    db.decks.push(x);
                 }
                 self.notice = Some(crate::i18n::fmt(crate::i18n::tr("{} shared “{}” with you"), &[&owner_name, &d.title]));
             } else {

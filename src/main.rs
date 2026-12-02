@@ -948,10 +948,22 @@ impl App {
         let logs = self.db.time_logs.clone();
         let next = self.db.next_id;
         let clouds: Vec<(u64, Option<data::CloudRef>)> = self.db.boards.iter().map(|b| (b.id, b.cloud.clone())).chain(self.db.decks.iter().map(|d| (d.id, d.cloud.clone()))).collect();
+        // the view stays where it is: undo takes back edits, not scrolling or zooming
+        let views: Vec<(u64, [f32; 2], f32)> = self.db.boards.iter().map(|b| (b.id, b.pan, b.zoom)).collect();
+        let story_zoom: Vec<(u64, f32)> = self.db.storyboards.iter().map(|s| (s.id, s.zoom)).collect();
         let old = std::mem::replace(&mut self.db, to);
         for b in self.db.boards.iter_mut() {
             if let Some((_, c)) = clouds.iter().find(|(id, _)| *id == b.id) {
                 b.cloud = c.clone();
+            }
+            if let Some((_, pan, zoom)) = views.iter().find(|(id, _, _)| *id == b.id) {
+                b.pan = *pan;
+                b.zoom = *zoom;
+            }
+        }
+        for s in self.db.storyboards.iter_mut() {
+            if let Some((_, z)) = story_zoom.iter().find(|(id, _)| *id == s.id) {
+                s.zoom = *z;
             }
         }
         for d in self.db.decks.iter_mut() {
@@ -1090,6 +1102,18 @@ impl eframe::App for App {
         live::set_me(&self.account);
         live::sweep();
         self.cloud.tick(ctx, &mut self.db, &mut self.media, &self.account);
+        // what others changed goes into the history too, so undo only takes back your own edits
+        if !self.cloud.remote.is_empty() {
+            let remote = std::mem::take(&mut self.cloud.remote);
+            for r in &remote {
+                cloud::rebase(&mut self.snap, r);
+                for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+                    cloud::rebase(s, r);
+                }
+            }
+            // the last recorded state now includes their change, so it is not counted as yours
+            self.snap_hash = content_hash(&self.snap);
+        }
         if let Some(n) = self.cloud.notice.take() {
             overlay::notify(ctx, ph::USERS, n);
         }
