@@ -53,7 +53,14 @@ fn board_ents(b: &IdeaBoard) -> Ents {
     for l in &b.links {
         out.insert(format!("l:{}:{}", l.from, l.to), serde_json::to_value(l).unwrap_or_default());
     }
+    if !b.brief.is_empty() {
+        out.insert("brief".into(), json!({ "fields": b.brief }));
+    }
     out
+}
+
+fn brief_of(ents: &Ents) -> Vec<crate::data::BriefField> {
+    ents.get("brief").and_then(|v| serde_json::from_value(v["fields"].clone()).ok()).unwrap_or_default()
 }
 
 fn apply_board(b: &mut IdeaBoard, ents: &Ents) {
@@ -72,6 +79,7 @@ fn apply_board(b: &mut IdeaBoard, ents: &Ents) {
     items.sort_by_key(|(z, it)| (*z, it.id));
     b.items = items.into_iter().map(|(_, it)| it).collect();
     b.links = ents.iter().filter(|(k, _)| k.starts_with("l:")).filter_map(|(_, v)| serde_json::from_value(v.clone()).ok()).collect();
+    b.brief = brief_of(ents);
 }
 
 fn deck_ents(d: &Deck) -> Ents {
@@ -81,6 +89,9 @@ fn deck_ents(d: &Deck) -> Ents {
         let mut v = serde_json::to_value(s).unwrap_or_default();
         v["z"] = json!(z);
         out.insert(format!("s:{}", s.id), v);
+    }
+    if !d.brief.is_empty() {
+        out.insert("brief".into(), json!({ "fields": d.brief }));
     }
     out
 }
@@ -96,6 +107,7 @@ fn apply_deck(d: &mut Deck, ents: &Ents) {
         .collect();
     slides.sort_by_key(|(z, s)| (*z, s.id));
     d.slides = slides.into_iter().map(|(_, s)| s).collect();
+    d.brief = brief_of(ents);
 }
 
 /// Image files a set of pieces points at.
@@ -159,6 +171,7 @@ enum Msg {
     Listed(Vec<ListedDoc>, HashMap<String, usize>, HashMap<String, String>),
     Created { kind: &'static str, local: u64, doc: String },
     People { doc: String, people: Vec<Person> },
+    Link(Option<LinkInfo>),
     Done(String),
     Failed(String),
 }
@@ -173,6 +186,10 @@ struct DocState {
     last_push: Option<Instant>,
     uploaded: HashSet<String>,
     downloading: HashSet<String>,
+    /// pictures that failed to download, and when to try again
+    retry_after: HashMap<String, Instant>,
+    /// checked once per session that every picture here is also online
+    audited: bool,
 }
 
 /// The share window for one board or deck.
@@ -186,6 +203,51 @@ pub struct ShareDialog {
     pub confirm_stop: bool,
     /// the last thing that went wrong, shown in the window until the next try
     pub error: Option<String>,
+    /// the client link, when the owner has made one
+    pub link: Option<LinkInfo>,
+    /// make a link as soon as the document is online
+    pub want_link: bool,
+    pub confirm_reset: bool,
+}
+
+/// A link anyone can open on the LenDo website, no account needed, just a name.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LinkInfo {
+    pub token: String,
+    pub role: String,
+    pub enabled: bool,
+}
+
+/// Where client links open.
+pub const WEB: &str = "https://lendo-web-delta.vercel.app";
+
+pub fn link_url(token: &str) -> String {
+    format!("{WEB}/l/{token}")
+}
+
+/// 128 random bits, written short enough to paste anywhere.
+fn new_token() -> String {
+    let mut b = [0u8; 16];
+    if getrandom::getrandom(&mut b).is_err() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        b = t.to_le_bytes();
+    }
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for x in b {
+        acc = (acc << 8) | x as u32;
+        bits += 8;
+        while bits >= 6 {
+            bits -= 6;
+            out.push(A[((acc >> bits) & 63) as usize] as char);
+        }
+    }
+    if bits > 0 {
+        out.push(A[((acc << (6 - bits)) & 63) as usize] as char);
+    }
+    out
 }
 
 pub struct Cloud {
@@ -366,8 +428,16 @@ impl Cloud {
             spawn_with(&tx, ctx, move || {
                 for name in need {
                     let path = media_dir().join(&name);
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        let ct = match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+                    if let Ok(mut bytes) = std::fs::read(&path) {
+                        let mut ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                        // big pictures travel shrunk; LenDo reads them by content, not by name
+                        if bytes.len() > 4 * 1024 * 1024 {
+                            if let Some((b, e)) = crate::media::shrink_bytes(&bytes) {
+                                bytes = b;
+                                ext = e.to_string();
+                            }
+                        }
+                        let ct = match ext.as_str() {
                             "png" => "image/png",
                             "jpg" | "jpeg" => "image/jpeg",
                             "gif" => "image/gif",
@@ -396,6 +466,52 @@ impl Cloud {
                     Err(e) => Msg::Failed(err_text(e)),
                 }
             });
+        }
+
+        // once per session: upload pictures the online copy is missing (an earlier upload may have failed)
+        if role != "view" && synced_once && !st.audited && !st.pushing {
+            st.audited = true;
+            let mine: Vec<String> = media_of(&ents).into_iter().filter(|n| media_dir().join(n).exists()).collect();
+            if !mine.is_empty() {
+                let r = req.clone();
+                let doc_s = doc.to_string();
+                let tx2 = tx.clone();
+                spawn_with(&tx, ctx, move || {
+                    let listed = r.call("POST", "/storage/v1/object/list/docs").send_json(json!({ "prefix": format!("{doc_s}/"), "limit": 1000 }));
+                    let online: HashSet<String> = listed
+                        .ok()
+                        .and_then(|x| x.into_json::<Vec<Value>>().ok())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|o| o["name"].as_str().map(|n| n.rsplit('/').next().unwrap_or(n).to_string()))
+                        .collect();
+                    for name in mine {
+                        if online.contains(&name) {
+                            let _ = tx2.send(Msg::Uploaded { doc: doc_s.clone(), name });
+                            continue;
+                        }
+                        let Ok(mut bytes) = std::fs::read(media_dir().join(&name)) else { continue };
+                        let mut ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+                        if bytes.len() > 4 * 1024 * 1024 {
+                            if let Some((b, e)) = crate::media::shrink_bytes(&bytes) {
+                                bytes = b;
+                                ext = e.to_string();
+                            }
+                        }
+                        let ct = match ext.as_str() {
+                            "png" => "image/png",
+                            "jpg" | "jpeg" => "image/jpeg",
+                            "gif" => "image/gif",
+                            "bmp" => "image/bmp",
+                            _ => "image/webp",
+                        };
+                        if r.call("POST", &format!("/storage/v1/object/docs/{doc_s}/{}", enc(&name))).set("Content-Type", ct).set("x-upsert", "true").send_bytes(&bytes).is_ok() {
+                            let _ = tx2.send(Msg::Uploaded { doc: doc_s.clone(), name });
+                        }
+                    }
+                    Msg::Done(String::new())
+                });
+            }
         }
 
         // pull what others changed
@@ -496,7 +612,7 @@ impl Cloud {
                 // images others added that are not here yet
                 let mut missing = vec![];
                 for n in media_of(&merged) {
-                    if !media_dir().join(&n).exists() && !st.downloading.contains(&n) {
+                    if !media_dir().join(&n).exists() && !st.downloading.contains(&n) && st.retry_after.get(&n).is_none_or(|t| Instant::now() > *t) {
                         st.downloading.insert(n.clone());
                         missing.push(n);
                     }
@@ -511,7 +627,7 @@ impl Cloud {
                                     .set("apikey", &key)
                                     .set("Authorization", &format!("Bearer {token}"))
                                     .call();
-                                if let Ok(resp) = r {
+                                if let Ok(resp) = r.and_then(|x| if x.status() == 200 { Ok(x) } else { Err(ureq::Error::Status(x.status(), x)) }) {
                                     let mut bytes = vec![];
                                     if std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).is_ok() {
                                         let _ = std::fs::create_dir_all(media_dir());
@@ -531,8 +647,12 @@ impl Cloud {
             }
             Msg::Downloaded { name } => {
                 media.forget(&name);
+                let missing = !media_dir().join(&name).exists();
                 for st in self.docs.values_mut() {
-                    st.downloading.remove(&name);
+                    if st.downloading.remove(&name) && missing {
+                        // not online (yet): try again in a while instead of every second
+                        st.retry_after.insert(name.clone(), Instant::now() + Duration::from_secs(30));
+                    }
                 }
             }
             Msg::Listed(list, counts, roles) => {
@@ -561,7 +681,21 @@ impl Cloud {
                     d.loading = false;
                 }
                 self.invite_pending(ctx, &doc);
+                if self.dialog.as_ref().is_some_and(|d| d.want_link) {
+                    if let Some(d) = self.dialog.as_mut() {
+                        d.want_link = false;
+                    }
+                    self.set_link(ctx, &doc, LinkInfo { token: new_token(), role: "edit".into(), enabled: true });
+                }
+                if self.dialog.as_ref().is_some_and(|d| d.email.is_empty()) {
+                    self.load_people(ctx, &doc);
+                }
                 self.last_list = None;
+            }
+            Msg::Link(link) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.link = link;
+                }
             }
             Msg::People { doc, people } => {
                 if let Some(d) = self.dialog.as_mut() {
@@ -581,6 +715,9 @@ impl Cloud {
                 }
             }
             Msg::Done(text) => {
+                if text.is_empty() {
+                    return;
+                }
                 if let Some(d) = self.dialog.as_mut() {
                     d.loading = false;
                 }
@@ -666,7 +803,7 @@ impl Cloud {
     // ---------- the share window ----------
 
     pub fn open_dialog(&mut self, ctx: &egui::Context, kind: &'static str, local: u64, db: &Db) {
-        self.dialog = Some(ShareDialog { kind, local, email: String::new(), role: "edit".into(), people: vec![], loading: false, confirm_stop: false, error: None });
+        self.dialog = Some(ShareDialog { kind, local, email: String::new(), role: "edit".into(), people: vec![], loading: false, confirm_stop: false, error: None, link: None, want_link: false, confirm_reset: false });
         if let Some(doc) = self.doc_of(db, kind, local) {
             self.load_people(ctx, &doc);
         }
@@ -685,7 +822,20 @@ impl Cloud {
             d.loading = true;
         }
         let doc = doc.to_string();
+        let tx = self.tx.clone();
+        let ctx2 = ctx.clone();
         self.spawn(ctx, move || {
+            // the client link, if there is one (only the owner can see it)
+            let l = agent()
+                .get(&format!("{url}/rest/v1/doc_links?doc_id=eq.{doc}&select=token,role,enabled"))
+                .set("apikey", &key)
+                .set("Authorization", &format!("Bearer {token}"))
+                .call()
+                .and_then(|x| Ok(x.into_json::<Vec<LinkInfo>>()?));
+            if let Ok(mut rows) = l {
+                let _ = tx.send(Msg::Link(rows.pop()));
+                ctx2.request_repaint();
+            }
             let r = agent()
                 .post(&format!("{url}/rest/v1/rpc/doc_people"))
                 .set("apikey", &key)
@@ -750,7 +900,59 @@ impl Cloud {
             self.invite_pending(ctx, &doc);
             return;
         }
-        // not online yet: create it, then invite
+        self.create_online(ctx, db);
+    }
+
+    /// "Create link": puts the document online first if needed.
+    pub fn make_link(&mut self, ctx: &egui::Context, db: &Db) {
+        let Some(d) = self.dialog.as_mut() else { return };
+        d.error = None;
+        let (kind, local) = (d.kind, d.local);
+        match self.doc_of(db, kind, local) {
+            Some(doc) => self.set_link(ctx, &doc, LinkInfo { token: new_token(), role: "edit".into(), enabled: true }),
+            None => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.want_link = true;
+                }
+                self.create_online(ctx, db);
+            }
+        }
+    }
+
+    /// Turn the link on or off, change what guests can do, or give it a new address.
+    pub fn update_link(&mut self, ctx: &egui::Context, doc: &str, enabled: bool, role: &str, reset: bool) {
+        let Some(cur) = self.dialog.as_ref().and_then(|d| d.link.clone()) else { return };
+        let token = if reset { new_token() } else { cur.token };
+        self.set_link(ctx, doc, LinkInfo { token, role: role.to_string(), enabled });
+    }
+
+    fn set_link(&mut self, ctx: &egui::Context, doc: &str, link: LinkInfo) {
+        let Some((url, key, token)) = self.req_snapshot() else { return };
+        if let Some(d) = self.dialog.as_mut() {
+            d.link = Some(link.clone());
+        }
+        let doc = doc.to_string();
+        self.spawn(ctx, move || {
+            let r = agent()
+                .post(&format!("{url}/rest/v1/doc_links?on_conflict=doc_id"))
+                .set("apikey", &key)
+                .set("Authorization", &format!("Bearer {token}"))
+                .set("Prefer", "resolution=merge-duplicates,return=minimal")
+                .send_json(json!({ "doc_id": doc, "token": link.token, "role": link.role, "enabled": link.enabled }));
+            match r {
+                Ok(_) => Msg::Done(String::new()),
+                Err(e) => Msg::Failed(err_text(e)),
+            }
+        });
+    }
+
+    /// Put the board or deck in the dialog online. Invites and links wait for it.
+    fn create_online(&mut self, ctx: &egui::Context, db: &Db) {
+        let Some(d) = self.dialog.as_ref() else { return };
+        let (kind, local) = (d.kind, d.local);
+        if self.creating.contains(&local) {
+            return;
+        }
         let Some((url, key, token)) = self.req_snapshot() else { return };
         let title = match kind {
             BOARD => db.boards.iter().find(|b| b.id == local).map(|b| b.name.clone()),
@@ -809,13 +1011,13 @@ impl Cloud {
             d.people.retain(|p| p.email != email);
         }
         self.spawn(ctx, move || {
-            let r = agent()
-                .request("DELETE", &format!("{url}/rest/v1/doc_members?doc_id=eq.{doc}&email=eq.{}", enc(&email)))
-                .set("apikey", &key)
-                .set("Authorization", &format!("Bearer {token}"))
-                .call();
+            let path = match email.strip_prefix("guest:") {
+                Some(uid) => format!("{url}/rest/v1/doc_guests?doc_id=eq.{doc}&user_id=eq.{uid}"),
+                None => format!("{url}/rest/v1/doc_members?doc_id=eq.{doc}&email=eq.{}", enc(&email)),
+            };
+            let r = agent().request("DELETE", &path).set("apikey", &key).set("Authorization", &format!("Bearer {token}")).call();
             match r {
-                Ok(_) => Msg::Done(crate::i18n::fmt(crate::i18n::tr("{} no longer has access"), &[&email])),
+                Ok(_) => Msg::Done(if email.starts_with("guest:") { crate::i18n::tr("Guest removed").to_string() } else { crate::i18n::fmt(crate::i18n::tr("{} no longer has access"), &[&email]) }),
                 Err(e) => Msg::Failed(err_text(e)),
             }
         });

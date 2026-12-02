@@ -272,6 +272,17 @@ pub fn share_button(ui: &mut Ui, cloud: Option<&crate::data::CloudRef>) -> egui:
     ui.add(b).on_hover_text(tr("Share with people by email"))
 }
 
+/// Opens the brief next to the board or design. Shows a dot once something is filled in.
+pub fn brief_button(ui: &mut Ui, brief: &[crate::data::BriefField]) -> egui::Response {
+    let filled = brief.iter().any(|f| !f.value.trim().is_empty());
+    let b = egui::Button::new(RichText::new(format!("{}  {}", ph::CLIPBOARD_TEXT, tr("Brief"))).font(f(13.0)).color(if filled { TEXT } else { TEXT2 })).fill(RAISED);
+    let r = ui.add(b).on_hover_text(tr("What the client wants. Guests on the link can fill it in."));
+    if filled {
+        ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-5.0, 5.0), 3.5, crate::theme::accent());
+    }
+    r
+}
+
 /// Card meta with who it is shared with.
 pub fn with_share(meta: String, cloud: Option<&crate::data::CloudRef>) -> String {
     match cloud {

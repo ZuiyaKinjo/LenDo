@@ -96,7 +96,7 @@ pub fn new_deck(db: &mut Db, name: &str, project: Option<u64>) -> u64 {
     let sub = db.project(project).map(|p| format!("{} · {}", p.kind.label(), db.client_name(p.client_id))).unwrap_or_else(|| crate::i18n::tr("Subtitle").into());
     let title = name.split(" — ").next().unwrap_or(name).to_string();
     let s = title_slide(db, &title, &sub);
-    db.decks.push(Deck { id, name: name.into(), project_id: project, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None });
+    db.decks.push(Deck { id, name: name.into(), project_id: project, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None, brief: vec![] });
     id
 }
 
@@ -134,13 +134,13 @@ fn template_deck(db: &mut Db, key: &str) -> u64 {
                     s.elements.push(Element { id: i3, kind: ElKind::Line, x: 120.0, y: y + 104.0, w: 1680.0, h: 2.0, fill: [60, 60, 64, 255], ..Default::default() });
                 }
             }
-            db.decks.push(Deck { id, name: name.into(), project_id: None, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None });
+            db.decks.push(Deck { id, name: name.into(), project_id: None, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None, brief: vec![] });
             id
         }
         _ => {
             let id = db.id();
             let sid = db.id();
-            db.decks.push(Deck { id, name: tr("Untitled design").into(), project_id: None, slides: vec![Slide { id: sid, ..Default::default() }], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None });
+            db.decks.push(Deck { id, name: tr("Untitled design").into(), project_id: None, slides: vec![Slide { id: sid, ..Default::default() }], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None, brief: vec![] });
             id
         }
     };
@@ -362,6 +362,9 @@ fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
                     if share_button(ui, db.decks[di].cloud.as_ref()).clicked() {
                         nav.share = Some((crate::cloud::DECK, db.decks[di].id));
                     }
+                    if crate::pages::gallery::brief_button(ui, &db.decks[di].brief).clicked() {
+                        nav.brief = Some((crate::cloud::DECK, db.decks[di].id));
+                    }
                     if let Some(doc) = db.decks[di].cloud.as_ref().map(|c| c.doc.clone()) {
                         crate::live::faces(ui, &doc);
                     }
@@ -404,13 +407,11 @@ fn toggle_icon(ui: &mut Ui, icon: &str, on: bool, tip: &str, mirror: bool) -> eg
 }
 
 fn add_image(st: &mut State, db: &mut Db, di: usize, media: &mut Media, ctx: &egui::Context, name: String) {
-    let (w, h) = match media.texture(ctx, &name) {
-        Some(t) => {
-            let s = t.size_vec2();
-            let scale = (900.0 / s.x).min(700.0 / s.y).min(1.0);
-            (s.x * scale, s.y * scale)
-        }
-        None => (800.0, 450.0),
+    let _ = ctx;
+    let (w, h) = {
+        let s = media.dims(&name);
+        let scale = (900.0 / s.x).min(700.0 / s.y).min(1.0);
+        (s.x * scale, s.y * scale)
     };
     let id = db.id();
     let slide = &mut db.decks[di].slides[st.slide];

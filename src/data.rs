@@ -379,6 +379,23 @@ pub struct Deck {
     pub updated: i64,
     /// set while this deck is shared online
     pub cloud: Option<CloudRef>,
+    /// what the client wants, filled in here or on the shared link
+    pub brief: Vec<BriefField>,
+}
+
+/// One line of a brief: "Deadline" → "March 3".
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct BriefField {
+    pub label: String,
+    pub value: String,
+}
+
+/// The questions a new brief starts with. Stored in English, shown translated.
+pub const BRIEF_FIELDS: [&str; 7] = ["What it is", "Song or audio", "Length", "Deadline", "Budget", "Style and mood", "Notes"];
+
+pub fn default_brief() -> Vec<BriefField> {
+    BRIEF_FIELDS.iter().map(|l| BriefField { label: l.to_string(), value: String::new() }).collect()
 }
 
 /// A board or deck that lives online too, shared by email.
@@ -406,6 +423,8 @@ pub enum ItemKind {
     Ellipse,
     Image,
     Section,
+    /// a freehand pen or highlighter stroke
+    Draw,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -424,6 +443,13 @@ pub struct Item {
     pub rot: f32,
     pub flip_x: bool,
     pub flip_y: bool,
+    /// pen strokes: points inside the item, at the size in `base`, so resizing scales them
+    pub pts: Vec<[f32; 2]>,
+    pub base: [f32; 2],
+    /// pen width in board units
+    pub stroke: f32,
+    /// pen color with opacity
+    pub ink: [u8; 4],
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -454,10 +480,11 @@ pub struct IdeaBoard {
     pub grid: u8,
     /// set while this board is shared online
     pub cloud: Option<CloudRef>,
+    pub brief: Vec<BriefField>,
 }
 impl Default for IdeaBoard {
     fn default() -> Self {
-        Self { id: 0, name: "New board".into(), project_id: None, items: vec![], links: vec![], pan: [0.0, 0.0], zoom: 1.0, created: now_ts(), updated: now_ts(), bg: None, grid: 0, cloud: None }
+        Self { id: 0, name: "New board".into(), project_id: None, items: vec![], links: vec![], pan: [0.0, 0.0], zoom: 1.0, created: now_ts(), updated: now_ts(), bg: None, grid: 0, cloud: None, brief: vec![] }
     }
 }
 
@@ -468,9 +495,40 @@ impl Default for IdeaBoard {
 pub struct LibItem {
     pub id: u64,
     pub title: String,
+    /// a link, or the full path of a file
     pub target: String,
+    /// the old tab name, kept so older data still sorts itself
     pub tag: String,
     pub note: String,
+    /// which tab it lives in
+    pub tab: u64,
+    /// a category inside that tab, e.g. "Abstract" under "MV/PV"
+    pub category: String,
+    pub tags: Vec<String>,
+    /// unix seconds
+    pub added: i64,
+}
+
+/// A Library tab. Files added to it are copied into its folder.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct LibTab {
+    pub id: u64,
+    pub name: String,
+    /// where files go; empty means %APPDATA%\LenDo\library\<name>
+    pub folder: String,
+    pub categories: Vec<String>,
+}
+
+impl LibTab {
+    /// The folder files dropped into this tab are copied to.
+    pub fn dir(&self) -> PathBuf {
+        if !self.folder.trim().is_empty() {
+            return PathBuf::from(self.folder.trim());
+        }
+        let safe: String = self.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+        data_dir().join("library").join(if safe.trim().is_empty() { format!("tab-{}", self.id) } else { safe.trim().to_string() })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -500,6 +558,10 @@ pub struct Settings {
     pub monthly_budget: f64,
     /// floating reference windows, reopened where they were left
     pub refs: Vec<RefSpec>,
+    /// width of the Library's side preview
+    pub lib_pane_w: f32,
+    /// open Library previews in a big window in the middle instead of on the side
+    pub lib_center: bool,
 }
 
 /// A small always-on-top window that shows a storyboard, deck or board while you work elsewhere.
@@ -683,6 +745,8 @@ impl Default for Settings {
             theme: Theme::default(),
             monthly_budget: 0.0,
             refs: vec![],
+            lib_pane_w: 400.0,
+            lib_center: false,
         }
     }
 }
@@ -700,6 +764,7 @@ pub struct Db {
     pub decks: Vec<Deck>,
     pub boards: Vec<IdeaBoard>,
     pub library: Vec<LibItem>,
+    pub lib_tabs: Vec<LibTab>,
     pub expenses: Vec<Expense>,
     pub upcoming: Vec<Upcoming>,
     pub plans: Vec<Plan>,
@@ -798,6 +863,23 @@ impl Db {
 
     /// Bring files written by older versions up to date.
     pub fn migrate(&mut self) {
+        // Library tabs: the fixed list became tabs you can rename, reorder and give folders
+        if self.lib_tabs.is_empty() {
+            for name in ["Reference", "Fonts", "Music", "SFX", "Assets", "Tutorial", "Tools"] {
+                let id = self.id();
+                self.lib_tabs.push(LibTab { id, name: name.into(), ..Default::default() });
+            }
+        }
+        let first = self.lib_tabs[0].id;
+        let tabs = self.lib_tabs.clone();
+        for it in self.library.iter_mut() {
+            if it.tab == 0 || !tabs.iter().any(|t| t.id == it.tab) {
+                it.tab = tabs.iter().find(|t| t.name.eq_ignore_ascii_case(&it.tag)).map(|t| t.id).unwrap_or(first);
+            }
+            if it.added == 0 {
+                it.added = now_ts();
+            }
+        }
         if self.version < 2 {
             // LenDo now defaults to baht
             if self.settings.currency == "$" {
@@ -1023,7 +1105,7 @@ impl Db {
 
         // a deck
         let did = db.id();
-        let mut deck = Deck { id: did, name: "Starlit Letter — pitch".into(), project_id: Some(pids[0]), slides: vec![], created: now_ts() - 6 * 86_400, updated: now_ts() - 2 * 86_400, cloud: None };
+        let mut deck = Deck { id: did, name: "Starlit Letter — pitch".into(), project_id: Some(pids[0]), slides: vec![], created: now_ts() - 6 * 86_400, updated: now_ts() - 2 * 86_400, cloud: None, brief: vec![] };
         let s1 = db.id();
         let e1 = db.id();
         let e2 = db.id();
@@ -1076,7 +1158,7 @@ impl Db {
             ("Ruri model sheet", "", "Reference"),
         ] {
             let id = db.id();
-            db.library.push(LibItem { id, title: title.into(), target: target.into(), tag: tag.into(), note: String::new() });
+            db.library.push(LibItem { id, title: title.into(), target: target.into(), tag: tag.into(), note: String::new(), ..Default::default() });
         }
 
         db.time_logs.push(TimeLog { project_id: pids[0], start: now_ts() - 86_400, secs: 3 * 3600 + 40 * 60 });

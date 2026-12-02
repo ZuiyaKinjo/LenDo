@@ -2,7 +2,7 @@
 name = "lendo"
 description = "Workflow app for MV and PV editors"
 authors = ["Zuiya Kinjo"]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 
 [dependencies]
@@ -17,8 +17,11 @@ rodio = { version = "0.20", default-features = false, features = ["symphonia-all
 arboard = "3"
 ureq = { version = "2", features = ["json"] }
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+wry = "0.50"
+url = "2"
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 semver = "1"
+getrandom = "0.2"
 
 [profile.dev.package."*"]
 opt-level = 2

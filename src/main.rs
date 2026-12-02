@@ -12,6 +12,7 @@ mod i18n;
 mod media;
 mod menu;
 mod overlay;
+mod player;
 mod refs;
 mod pages;
 mod theme;
@@ -89,12 +90,17 @@ pub struct Nav {
     pub pop_ref: Option<(u8, u64, Option<egui::Pos2>)>,
     /// open the share window for a board ("board") or deck ("deck")
     pub share: Option<(&'static str, u64)>,
+    /// open or close the brief for a board or deck
+    pub brief: Option<(&'static str, u64)>,
+    /// play something in this rect: a file:// or player address
+    pub player: Option<(egui::Rect, String)>,
 }
 
 struct App {
     db: Db,
     media: Media,
     page: Page,
+    brief_open: Option<(&'static str, u64, Page)>,
     home: pages::home::State,
     queue: pages::queue::State,
     story: pages::storyboard::State,
@@ -125,6 +131,7 @@ struct App {
     logo: Option<egui::TextureHandle>,
     account: account::Account,
     cloud: cloud::Cloud,
+    player: player::Player,
     /// last sync problem shown, so it is not repeated every second
     cloud_error_shown: Option<String>,
     /// sign-in screen drafts
@@ -144,6 +151,7 @@ impl App {
             db,
             media: Media::default(),
             page: Page::Home,
+            brief_open: None,
             home: Default::default(),
             queue: Default::default(),
             story: Default::default(),
@@ -171,6 +179,7 @@ impl App {
             backdrop: Default::default(),
             account: account::Account::load(&cc.egui_ctx),
             cloud: Default::default(),
+            player: Default::default(),
             cloud_error_shown: None,
             signin_email: String::new(),
             signin_code: String::new(),
@@ -215,6 +224,10 @@ impl App {
             if let Some(b) = app.db.boards.iter().max_by_key(|b| b.updated) {
                 app.idea.open(b.id);
             }
+        }
+        // test runs: open a Library item's preview by its position
+        if let Some(n) = args.iter().position(|a| a == "--lib-item").and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<usize>().ok()) {
+            app.lib.selected = app.db.library.get(n).map(|x| x.id);
         }
         app.lang_override = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
         app.skip_sign_in = cfg!(debug_assertions) && args.iter().any(|a| a == "--no-sign-in");
@@ -391,6 +404,78 @@ impl App {
     }
 
     /// Share a board or deck by email: who has access, invite, change roles, stop sharing.
+    /// The brief beside a board or design: a few questions anyone with edit access can answer.
+    fn brief_window(&mut self, ctx: &egui::Context) {
+        let Some((kind, local, page)) = self.brief_open else { return };
+        if page != self.page {
+            self.brief_open = None;
+            return;
+        }
+        let (brief, cref) = match kind {
+            cloud::BOARD => match self.db.boards.iter_mut().find(|b| b.id == local) {
+                Some(b) => (&mut b.brief, b.cloud.clone()),
+                None => return,
+            },
+            _ => match self.db.decks.iter_mut().find(|d| d.id == local) {
+                Some(d) => (&mut d.brief, d.cloud.clone()),
+                None => return,
+            },
+        };
+        let read_only = cref.as_ref().is_some_and(|c| c.role == "view");
+        if brief.is_empty() && !read_only {
+            *brief = data::default_brief();
+        }
+        let mut open = true;
+        let screen = ctx.screen_rect();
+        let mut remove = None;
+        egui::Window::new(RichText::new(i18n::tr("Brief")).font(fm(15.0)))
+            .id(egui::Id::new("brief-window"))
+            .open(&mut open)
+            .default_pos(egui::pos2(screen.right() - 400.0, screen.top() + 140.0))
+            .default_width(340.0)
+            .resizable([false, true])
+            .collapsible(false)
+            .frame(egui::Frame::popup(&ctx.style()).inner_margin(Margin::same(18)).corner_radius(cr(14)))
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(if cref.is_some() { i18n::tr("Everyone on this board sees these answers, guests on the link too.") } else { i18n::tr("Share the board to let the client fill these in.") }).font(f(12.0)).color(MUTED));
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical().max_height(screen.height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
+                    for (i, field) in brief.iter_mut().enumerate() {
+                        let builtin_label = data::BRIEF_FIELDS.iter().find(|l| **l == field.label).map(|l| i18n::tr(l));
+                        let builtin = builtin_label.is_some();
+                        ui.horizontal(|ui| {
+                            if builtin || read_only {
+                                ui.label(RichText::new(builtin_label.map(String::from).unwrap_or_else(|| field.label.clone())).font(fm(12.0)).color(TEXT2));
+                            } else {
+                                ui.add(egui::TextEdit::singleline(&mut field.label).font(fm(12.0)).text_color(TEXT2).frame(false).desired_width(240.0));
+                            }
+                            if !builtin && !read_only {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if icon_button(ui, ph::X, i18n::tr("Remove")).clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                            }
+                        });
+                        let long = matches!(field.label.as_str(), "Style and mood" | "Notes" | "What it is");
+                        let edit = if long { egui::TextEdit::multiline(&mut field.value).desired_rows(3) } else { egui::TextEdit::singleline(&mut field.value) };
+                        ui.add(edit.desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)).interactive(!read_only));
+                        ui.add_space(8.0);
+                    }
+                });
+                if !read_only && ui.button(format!("{}  {}", ph::PLUS, i18n::tr("Add a question"))).clicked() {
+                    brief.push(data::BriefField { label: i18n::tr("New question").into(), value: String::new() });
+                }
+            });
+        if let Some(i) = remove {
+            brief.remove(i);
+        }
+        if !open {
+            self.brief_open = None;
+        }
+    }
+
     fn share_window(&mut self, ctx: &egui::Context) {
         let Some(dlg) = self.cloud.dialog.as_ref() else { return };
         let (kind, local) = (dlg.kind, dlg.local);
@@ -417,6 +502,8 @@ impl App {
         let mut set_role: Option<(String, String)> = None;
         let mut remove: Option<String> = None;
         let mut stop = false;
+        let mut make_link = false;
+        let mut link_change: Option<(bool, String, bool)> = None;
         let modal = egui::Modal::new(egui::Id::new("share-window")).frame(egui::Frame::popup(&ctx.style()).inner_margin(Margin::same(24)).corner_radius(cr(14))).show(ctx, |ui| {
             ui.set_width(460.0);
             let Some(dlg) = self.cloud.dialog.as_mut() else { return };
@@ -445,6 +532,70 @@ impl App {
                     ui.label(RichText::new(i18n::fmt(i18n::tr("Could not share: {}"), &[e])).font(f(12.0)).color(NEG));
                 }
                 ui.add_space(12.0);
+
+                // a link for clients: they open it on the website and only type a name
+                ui.separator();
+                ui.add_space(8.0);
+                ui.label(RichText::new(i18n::tr("Client link")).font(fm(13.0)).color(TEXT2));
+                ui.add_space(2.0);
+                match dlg.link.clone() {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(i18n::tr("Anyone with the link opens it in a browser and types a name. No account needed.")).font(f(12.0)).color(MUTED));
+                        });
+                        ui.add_space(6.0);
+                        if ui.add_enabled(!dlg.loading, egui::Button::new(RichText::new(format!("{}  {}", ph::LINK, i18n::tr("Create link"))))).clicked() {
+                            make_link = true;
+                        }
+                    }
+                    Some(l) => {
+                        let url = cloud::link_url(&l.token);
+                        ui.horizontal(|ui| {
+                            let mut on = l.enabled;
+                            if ui.checkbox(&mut on, i18n::tr("Link is on")).changed() {
+                                link_change = Some((on, l.role.clone(), false));
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let mut role = l.role.clone();
+                                egui::ComboBox::from_id_salt("link-role").width(100.0).selected_text(if role == "view" { i18n::tr("Can view") } else { i18n::tr("Can edit") }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut role, "edit".to_string(), i18n::tr("Can edit"));
+                                    ui.selectable_value(&mut role, "view".to_string(), i18n::tr("Can view"));
+                                });
+                                if role != l.role {
+                                    link_change = Some((l.enabled, role, false));
+                                }
+                                ui.label(RichText::new(i18n::tr("Guests")).font(f(12.0)).color(MUTED));
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(l.enabled, |ui| {
+                            ui.horizontal(|ui| {
+                                let mut shown = url.clone();
+                                ui.add(egui::TextEdit::singleline(&mut shown).font(mono(12.0)).desired_width(340.0).margin(vec2(10.0, 7.0)));
+                                if ui.button(format!("{}  {}", ph::COPY, i18n::tr("Copy"))).clicked() {
+                                    ui.ctx().copy_text(url.clone());
+                                    self.cloud.notice = Some(i18n::tr("Link copied").to_string());
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let label = if dlg.confirm_reset { i18n::tr("Click again: the old link stops working") } else { i18n::tr("Reset link") };
+                            if ui.add(egui::Button::new(RichText::new(label).font(f(12.0)).color(if dlg.confirm_reset { NEG } else { TEXT2 })).frame(false)).clicked() {
+                                if dlg.confirm_reset {
+                                    dlg.confirm_reset = false;
+                                    link_change = Some((l.enabled, l.role.clone(), true));
+                                } else {
+                                    dlg.confirm_reset = true;
+                                }
+                            }
+                        });
+                        if !l.enabled {
+                            ui.label(RichText::new(i18n::tr("The link is off. Guests can't open it until you turn it back on.")).font(f(11.0)).color(MUTED));
+                        }
+                    }
+                }
+                ui.add_space(12.0);
             }
             if cref.is_some() || !dlg.people.is_empty() {
                 ui.label(RichText::new(i18n::tr("People with access")).font(fm(13.0)).color(TEXT2));
@@ -452,19 +603,26 @@ impl App {
                 for p in dlg.people.clone() {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(32.0, 36.0), Sense::hover());
+                        let guest = p.role == "guest";
                         let shown = if p.display_name.is_empty() { p.email.clone() } else { p.display_name.clone() };
                         avatar(ui.painter(), r.center(), 14.0, None, &shown);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let me = p.email.eq_ignore_ascii_case(&my_email);
                             ui.label(RichText::new(if me { i18n::fmt(i18n::tr("{} (you)"), &[&shown]) } else { shown.clone() }).font(f(13.0)).color(TEXT));
-                            if !p.display_name.is_empty() {
+                            if guest {
+                                ui.label(RichText::new(i18n::tr("Guest, joined with the link")).font(f(11.0)).color(MUTED));
+                            } else if !p.display_name.is_empty() {
                                 ui.label(RichText::new(&p.email).font(f(11.0)).color(MUTED));
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if p.role == "owner" {
                                 ui.label(RichText::new(i18n::tr("Owner")).font(f(12.0)).color(MUTED));
+                            } else if guest {
+                                if is_owner && icon_button(ui, ph::X, i18n::tr("Remove guest")).clicked() {
+                                    remove = Some(p.email.clone());
+                                }
                             } else if is_owner {
                                 if icon_button(ui, ph::X, i18n::tr("Remove access")).clicked() {
                                     remove = Some(p.email.clone());
@@ -522,6 +680,12 @@ impl App {
         }
         if invite {
             self.cloud.invite(ctx, &self.db);
+        }
+        if make_link {
+            self.cloud.make_link(ctx, &self.db);
+        }
+        if let (Some((on, role, reset)), Some(c)) = (link_change, cref.as_ref()) {
+            self.cloud.update_link(ctx, &c.doc, on, &role, reset);
         }
         if let (Some((email, role)), Some(c)) = (set_role, cref.as_ref()) {
             self.cloud.set_role(ctx, &c.doc, &email, &role);
@@ -904,7 +1068,7 @@ impl Color32Ext {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         i18n::set_lang(self.lang_override.as_deref().unwrap_or(&self.db.settings.language));
         anim::set_motion(self.db.settings.motion);
         if self.page != Page::Storyboard {
@@ -991,7 +1155,7 @@ impl eframe::App for App {
                 Page::Idea => pages::idea::show(ui, &mut self.idea, db, media, &mut nav),
                 Page::Clients => pages::clients::show(ui, &mut self.clients, db, media, &mut nav),
                 Page::Earnings => pages::earnings::show(ui, &mut self.earn, db, &mut nav),
-                Page::Library => pages::library::show(ui, &mut self.lib, db, &mut nav),
+                Page::Library => pages::library::show(ui, &mut self.lib, db, media, &mut nav),
                 Page::Settings => pages::settings::show(ui, &mut self.settings, db, media, &self.updater, &self.backdrop, &self.account, &mut nav),
             }
         });
@@ -999,10 +1163,18 @@ impl eframe::App for App {
             self.backdrop.glassify(ctx, &theme);
         }
         refs::show(ctx, &mut self.db, &mut self.media, self.story.now(), &mut nav);
+        self.player.show(frame, nav.player.take().filter(|_| self.page == Page::Library));
+        if let Some(e) = self.player.error.take() {
+            self.error = Some(i18n::fmt(i18n::tr("Could not start the player: {}"), &[&e]));
+        }
         if let Some((kind, local)) = nav.share.take() {
             self.cloud.open_dialog(ctx, kind, local, &self.db);
         }
         self.share_window(ctx);
+        if let Some(b) = nav.brief.take() {
+            self.brief_open = if self.brief_open == Some((b.0, b.1, self.page)) { None } else { Some((b.0, b.1, self.page)) };
+        }
+        self.brief_window(ctx);
         if let Some((kind, doc, at)) = nav.pop_ref.take() {
             refs::open(ctx, &mut self.db, kind, doc, at);
         }

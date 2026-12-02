@@ -21,6 +21,8 @@ enum Tool {
     Ellipse,
     Section,
     Connect,
+    Pen,
+    Eraser,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,11 +67,17 @@ pub struct State {
     menu_at: Pos2,
     /// the arrow under the last right-click
     link_hit: Option<usize>,
+    /// pen settings
+    pen_size: f32,
+    pen_ink: [u8; 4],
+    highlighter: bool,
+    /// the stroke being drawn, in board units
+    stroke: Vec<Pos2>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, creating: None, zoom_to: None, confirm_delete: false, picked: vec![], marquee: None, arrow: 0, menu_at: Pos2::ZERO, link_hit: None }
+        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, creating: None, zoom_to: None, confirm_delete: false, picked: vec![], marquee: None, arrow: 0, menu_at: Pos2::ZERO, link_hit: None, pen_size: 4.0, pen_ink: [0xed, 0xed, 0xed, 255], highlighter: false, stroke: vec![] }
     }
 }
 
@@ -316,6 +324,14 @@ fn mini_map(ui: &mut Ui, r: Rect, b: &IdeaBoard, media: &mut Media) {
             ItemKind::Rect | ItemKind::Ellipse => {
                 pa.rect_stroke(ir, cr(3), Stroke::new(1.0, clip(it.color)), StrokeKind::Inside);
             }
+            ItemKind::Draw => {
+                let sx = ir.width() / it.base[0].max(1.0);
+                let sy = ir.height() / it.base[1].max(1.0);
+                let pts: Vec<Pos2> = it.pts.iter().map(|p| pos2(ir.left() + p[0] * sx, ir.top() + p[1] * sy)).collect();
+                if pts.len() > 1 {
+                    pa.add(Shape::line(pts, Stroke::new(1.0, Color32::from_rgba_unmultiplied(it.ink[0], it.ink[1], it.ink[2], it.ink[3]))));
+                }
+            }
             ItemKind::Image => {
                 if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) {
                     let (dst, uv) = fit_rect(ir, tex.size_vec2(), true);
@@ -420,6 +436,78 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     let v = View { center: full.center(), pan: Vec2::from(b.pan), zoom: b.zoom };
 
     pa.extend(backdrop_shapes(&v, &db.boards[bi], full));
+
+    // the pen: press and drag anywhere on the board; a click makes a dot
+    if st.tool == Tool::Pen {
+        let (pressed, down, ptr) = ui.ctx().input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
+        let over_ui = ui.ctx().is_pointer_over_area();
+        if pressed && ptr.is_some_and(|p| full.contains(p)) && !over_ui {
+            st.stroke = vec![v.to_world(ptr.unwrap())];
+        }
+        if down && !st.stroke.is_empty() {
+            if let Some(p) = ptr {
+                let w = v.to_world(p);
+                if st.stroke.last().is_none_or(|l| l.distance(w) > 1.5 / v.zoom) {
+                    st.stroke.push(w);
+                }
+            }
+        }
+        let width = if st.highlighter { st.pen_size * 3.0 } else { st.pen_size };
+        let ink = pen_color(st.pen_ink, st.highlighter);
+        if !st.stroke.is_empty() {
+            let pts: Vec<Pos2> = st.stroke.iter().map(|p| v.to_screen(*p)).collect();
+            paint_stroke(&pa, &pts, width * v.zoom, ink);
+        }
+        if !down && !st.stroke.is_empty() {
+            let pts = std::mem::take(&mut st.stroke);
+            let pad = width / 2.0 + 1.0;
+            let bb = Rect::from_points(&pts).expand(pad);
+            let rel: Vec<[f32; 2]> = pts.iter().map(|p| [p.x - bb.left(), p.y - bb.top()]).collect();
+            let id = db.id();
+            db.boards[bi].items.push(Item {
+                id,
+                kind: ItemKind::Draw,
+                x: bb.left(),
+                y: bb.top(),
+                w: bb.width().max(1.0),
+                h: bb.height().max(1.0),
+                pts: rel,
+                base: [bb.width().max(1.0), bb.height().max(1.0)],
+                stroke: width,
+                ink: [ink.r(), ink.g(), ink.b(), ink.a()],
+                ..Default::default()
+            });
+        }
+        // a dot the size of the pen follows the pointer
+        if let Some(p) = ptr.filter(|p| full.contains(*p) && !over_ui) {
+            pa.circle_stroke(p, (width * v.zoom / 2.0).max(2.0), Stroke::new(1.0, Color32::from_white_alpha(140)));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+    }
+    // the eraser: drag over strokes to remove them
+    if st.tool == Tool::Eraser {
+        let (down, ptr) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+        if let Some(p) = ptr.filter(|p| full.contains(*p) && !ui.ctx().is_pointer_over_area()) {
+            let radius = 12.0;
+            pa.circle_stroke(p, radius, Stroke::new(1.5, Color32::from_white_alpha(160)));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            if down {
+                let b = &mut db.boards[bi];
+                let before = b.items.len();
+                b.items.retain(|it| {
+                    if it.kind != ItemKind::Draw {
+                        return true;
+                    }
+                    let pts = stroke_points(&v, it);
+                    let reach = radius + it.stroke * v.zoom / 2.0;
+                    !pts.windows(2).any(|w| seg_dist(p, w[0], w[1]) < reach) && !(pts.len() == 1 && pts[0].distance(p) < reach)
+                });
+                if b.items.len() != before {
+                    st.select_one(None);
+                }
+            }
+        }
+    }
 
     // place with a tool: click for the default size, or drag to draw the size you want
     let shape_tool = matches!(st.tool, Tool::Sticky | Tool::Text | Tool::Rect | Tool::Ellipse | Tool::Section);
@@ -526,7 +614,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 }
             }
             Some(crate::clip::Pasted::Image(name)) => {
-                let size = media.texture(ui.ctx(), &name).map(|t| t.size_vec2()).unwrap_or(vec2(400.0, 300.0));
+                let size = media.dims(&name);
                 let s = (360.0 / size.x).min(360.0 / size.y);
                 let id = db.id();
                 db.boards[bi].items.push(Item { id, kind: ItemKind::Image, x: at.x - size.x * s / 2.0, y: at.y - size.y * s / 2.0, w: size.x * s, h: size.y * s, image: Some(name), ..Default::default() });
@@ -549,7 +637,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         let at = v.to_world(hover.unwrap_or(full.center()));
         for (k, p) in dropped.iter().enumerate() {
             if let Some(name) = media.import(p) {
-                let size = media.texture(ui.ctx(), &name).map(|t| t.size_vec2()).unwrap_or(vec2(400.0, 300.0));
+                let size = media.dims(&name);
                 let s = (360.0 / size.x).min(360.0 / size.y);
                 let id = db.id();
                 db.boards[bi].items.push(Item { id, kind: ItemKind::Image, x: at.x + k as f32 * 40.0, y: at.y + k as f32 * 40.0, w: size.x * s, h: size.y * s, image: Some(name), ..Default::default() });
@@ -676,9 +764,10 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         });
     }
 
-    // interaction per item; later items win
+    // interaction per item; later items win. The pen and eraser draw over everything instead.
     let mut select: Option<(u64, bool)> = None;
-    for it in &order {
+    let drawing_tool = matches!(st.tool, Tool::Pen | Tool::Eraser);
+    for it in order.iter().filter(|_| !drawing_tool) {
         let r = v.rect(it);
         if !r.intersects(full) {
             continue;
@@ -747,6 +836,10 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 if let Some(c) = crate::menu::swatches(m, it.color) {
                     for x in db.boards[bi].items.iter_mut().filter(|x| targets.contains(&x.id)) {
                         x.color = c;
+                        if x.kind == ItemKind::Draw {
+                            let col = clip(c);
+                            x.ink = [col.r(), col.g(), col.b(), x.ink[3]];
+                        }
                     }
                     st.color = c.min(5);
                 }
@@ -1058,6 +1151,8 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 (i.key_pressed(Key::O), Tool::Ellipse),
                 (i.key_pressed(Key::F), Tool::Section),
                 (i.key_pressed(Key::L), Tool::Connect),
+                (i.key_pressed(Key::P), Tool::Pen),
+                (i.key_pressed(Key::E), Tool::Eraser),
             ]
         });
         for (pressed, tool) in shortcuts {
@@ -1168,6 +1263,9 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
         if share_button(ui, db.boards[bi].cloud.as_ref()).clicked() {
             nav.share = Some((crate::cloud::BOARD, db.boards[bi].id));
         }
+        if crate::pages::gallery::brief_button(ui, &db.boards[bi].brief).clicked() {
+            nav.brief = Some((crate::cloud::BOARD, db.boards[bi].id));
+        }
         if let Some(doc) = db.boards[bi].cloud.as_ref().map(|c| c.doc.clone()) {
             crate::live::faces(ui, &doc);
         }
@@ -1230,7 +1328,7 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
     });
 
     // tools, bottom center
-    let tw = 520.0;
+    let tw = 600.0;
     floating(ui, Rect::from_min_size(pos2(full.center().x - tw / 2.0, full.bottom() - 76.0), vec2(tw, 48.0)), "idea-tools", |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         tool_btn(ui, st, Tool::Select, ph::CURSOR, crate::i18n::tr("Select and pan (V)"));
@@ -1240,6 +1338,8 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
         tool_btn(ui, st, Tool::Ellipse, ph::CIRCLE, crate::i18n::tr("Ellipse (O)"));
         tool_btn(ui, st, Tool::Section, ph::STACK, crate::i18n::tr("Section (F)"));
         tool_btn(ui, st, Tool::Connect, ARROW_ICONS[st.arrow as usize % 3], crate::i18n::tr("Arrow: click two items (L)"));
+        tool_btn(ui, st, Tool::Pen, if st.highlighter { ph::HIGHLIGHTER } else { ph::PEN_NIB }, crate::i18n::tr("Draw (P)"));
+        tool_btn(ui, st, Tool::Eraser, ph::ERASER, crate::i18n::tr("Eraser (E)"));
         let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(r, cr(8), RAISED);
@@ -1251,7 +1351,7 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
             let v = View { center: full.center(), pan: Vec2::from(b.pan), zoom: b.zoom };
             let at = v.to_world(full.center());
             for (k, name) in names.into_iter().enumerate() {
-                let size = media.texture(ui.ctx(), &name).map(|t| t.size_vec2()).unwrap_or(vec2(400.0, 300.0));
+                let size = media.dims(&name);
                 let s = (360.0 / size.x).min(360.0 / size.y);
                 let id = db.id();
                 db.boards[bi].items.push(Item { id, kind: ItemKind::Image, x: at.x - 180.0 + k as f32 * 40.0, y: at.y - 120.0 + k as f32 * 40.0, w: size.x * s, h: size.y * s, image: Some(name), ..Default::default() });
@@ -1274,6 +1374,10 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
                 let ids = st.sel_ids();
                 for it in db.boards[bi].items.iter_mut().filter(|i| ids.contains(&i.id) && i.kind != ItemKind::Section) {
                     it.color = c;
+                    if it.kind == ItemKind::Draw {
+                        let col = clip(c);
+                        it.ink = [col.r(), col.g(), col.b(), it.ink[3]];
+                    }
                 }
             }
         }
@@ -1302,6 +1406,68 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
             start(st, b, target.zoom, target.pan, ui.ctx());
         }
     });
+
+    if matches!(st.tool, Tool::Pen | Tool::Eraser) {
+        let k = crate::anim::enter(ui.ctx(), "pen-bar", 0.0, crate::anim::MED);
+        floating(ui, Rect::from_min_size(pos2(full.center().x - 300.0, full.bottom() - 132.0 + (1.0 - k) * 8.0), vec2(10.0, 10.0)), "idea-pen", |ui| {
+            ui.multiply_opacity(k);
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (tool, hi, icon, tip) in [(Tool::Pen, false, ph::PEN_NIB, tr("Pen")), (Tool::Pen, true, ph::HIGHLIGHTER, tr("Highlighter")), (Tool::Eraser, false, ph::ERASER, tr("Eraser"))] {
+                let on = st.tool == tool && (tool == Tool::Eraser || st.highlighter == hi);
+                let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                let h = crate::anim::flag(ui.ctx(), resp.id, on || resp.hovered(), crate::anim::FAST);
+                if h > 0.01 {
+                    ui.painter().rect_filled(r, cr(8), dim(if on { RAISED_HI } else { RAISED }, h));
+                }
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, f(17.0), if on { TEXT } else { TEXT2 });
+                if resp.on_hover_text(tip).clicked() {
+                    st.tool = tool;
+                    if tool == Tool::Pen {
+                        st.highlighter = hi;
+                    }
+                }
+            }
+            if st.tool == Tool::Pen {
+                ui.add_space(8.0);
+                let (sep, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
+                ui.painter().rect_filled(sep, 0.0, HAIR_STRONG);
+                ui.add_space(8.0);
+                // size, with a dot that shows it
+                let (dot, _) = ui.allocate_exact_size(vec2(28.0, 32.0), Sense::hover());
+                let shown = if st.highlighter { st.pen_size * 3.0 } else { st.pen_size };
+                ui.painter().circle_filled(dot.center(), (shown / 2.0).clamp(1.0, 13.0), pen_color(st.pen_ink, st.highlighter));
+                ui.add(egui::Slider::new(&mut st.pen_size, 1.0..=40.0).show_value(false)).on_hover_text(tr("Size"));
+                ui.label(RichText::new(format!("{:.0}", st.pen_size)).font(mono(11.0)).color(TEXT2));
+                ui.add_space(8.0);
+                let inks: [[u8; 3]; 10] = [[0xed, 0xed, 0xed], [0x1c, 0x1c, 0x1e], [0xff, 0x7a, 0x45], [0xef, 0x5b, 0x4b], [0xf0, 0xa8, 0x3c], [0x8b, 0xc3, 0x4a], [0x2b, 0xb3, 0xa3], [0x4f, 0x7c, 0xff], [0x9b, 0x7b, 0xf0], [0xe8, 0x6b, 0xa8]];
+                for c in inks {
+                    let (r, resp) = ui.allocate_exact_size(vec2(22.0, 32.0), Sense::click());
+                    let col = Color32::from_rgb(c[0], c[1], c[2]);
+                    ui.painter().circle_filled(r.center(), 8.0, col);
+                    if [st.pen_ink[0], st.pen_ink[1], st.pen_ink[2]] == c {
+                        ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(1.5, TEXT));
+                    }
+                    if resp.clicked() {
+                        st.pen_ink = [c[0], c[1], c[2], st.pen_ink[3]];
+                    }
+                }
+                let mut rgb = [st.pen_ink[0], st.pen_ink[1], st.pen_ink[2]];
+                if ui.color_edit_button_srgb(&mut rgb).on_hover_text(tr("Any color")).changed() {
+                    st.pen_ink = [rgb[0], rgb[1], rgb[2], st.pen_ink[3]];
+                }
+                ui.add_space(8.0);
+                let mut op = st.pen_ink[3] as f32 / 255.0;
+                if ui.add(egui::Slider::new(&mut op, 0.1..=1.0).show_value(false)).on_hover_text(tr("Opacity")).changed() {
+                    st.pen_ink[3] = (op * 255.0) as u8;
+                }
+                ui.label(RichText::new(format!("{:.0}%", op * 100.0)).font(mono(11.0)).color(TEXT2));
+            } else {
+                ui.add_space(8.0);
+                ui.label(RichText::new(tr("Drag over strokes to erase them")).font(f(13.0)).color(TEXT2));
+            }
+            ui.add_space(4.0);
+        });
+    }
 
     if st.tool == Tool::Connect {
         let msg = if st.connect_from.is_some() { crate::i18n::tr("Now click the item the arrow points to") } else { crate::i18n::tr("Click the item the arrow starts from") };
@@ -1401,6 +1567,45 @@ fn backdrop_shapes(v: &View, b: &IdeaBoard, full: Rect) -> Vec<Shape> {
         }
     }
     out
+}
+
+/// Pen color, lighter for the highlighter.
+fn pen_color(ink: [u8; 4], highlighter: bool) -> Color32 {
+    let a = if highlighter { (ink[3] as f32 * 0.4) as u8 } else { ink[3] };
+    Color32::from_rgba_unmultiplied(ink[0], ink[1], ink[2], a)
+}
+
+/// A stroke on screen: a line with round ends, or a dot.
+fn paint_stroke(pa: &egui::Painter, pts: &[Pos2], width: f32, color: Color32) {
+    let w = width.max(0.6);
+    match pts.len() {
+        0 => {}
+        1 => {
+            pa.circle_filled(pts[0], w / 2.0, color);
+        }
+        _ => {
+            pa.add(Shape::line(pts.to_vec(), Stroke::new(w, color)));
+            if color.a() == 255 {
+                pa.circle_filled(pts[0], w / 2.0, color);
+                pa.circle_filled(pts[pts.len() - 1], w / 2.0, color);
+            }
+        }
+    }
+}
+
+/// A drawing's points on screen, following its current size and turn.
+fn stroke_points(v: &View, it: &Item) -> Vec<Pos2> {
+    let r = v.rect(it);
+    let sx = r.width() / it.base[0].max(1.0);
+    let sy = r.height() / it.base[1].max(1.0);
+    let ang = it.rot.to_radians();
+    it.pts.iter().map(|p| rotp(r.center(), pos2(r.left() + p[0] * sx, r.top() + p[1] * sy), ang)).collect()
+}
+
+fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    (a + ab * t).distance(p)
 }
 
 /// Turn `p` around `c` by `ang` radians.
@@ -1548,6 +1753,11 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
                     let h = g.size().y;
                     text_at(pos2(c.x, c.y - h / 2.0), g, ink);
                 }
+            }
+            ItemKind::Draw => {
+                let pts = stroke_points(v, it);
+                let k = (r.width() / it.base[0].max(1.0) + r.height() / it.base[1].max(1.0)) / 2.0;
+                paint_stroke(pa, &pts, it.stroke * k, Color32::from_rgba_unmultiplied(it.ink[0], it.ink[1], it.ink[2], it.ink[3]));
             }
             ItemKind::Image => {
                 if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ctx, n)) {

@@ -696,3 +696,81 @@ Share	แชร์
 Share with people by email	แชร์กับคนอื่นทางอีเมล
 Could not share: {}	แชร์ไม่สำเร็จ: {}
 Here now: {}	อยู่ที่นี่ตอนนี้: {}
+Could not start the player: {}	เปิดตัวเล่นไม่ได้: {}
+Draw (P)	วาด (P)
+Eraser (E)	ยางลบ (E)
+Pen	ปากกา
+Highlighter	ปากกาเน้นข้อความ
+Eraser	ยางลบ
+Any color	สีอื่น
+Opacity	ความทึบ
+Drag over strokes to erase them	ลากผ่านเส้นเพื่อลบ
+Picture	รูปภาพ
+Video	วิดีโอ
+Link	ลิงก์
+File	ไฟล์
+Saved to {}	บันทึกไว้ใน {}
+Could not copy into the tab folder; it points at the original file	คัดลอกไปยังโฟลเดอร์ของแท็บไม่ได้ จึงชี้ไปที่ไฟล์ต้นฉบับแทน
+Add files	เพิ่มไฟล์
+Search, or #tag	ค้นหา หรือ #แท็ก
+Paste a link: YouTube video or playlist, Drive, Pinterest, a font site	วางลิงก์: วิดีโอหรือเพลย์ลิสต์ YouTube, Drive, Pinterest, เว็บฟอนต์
+Drop to save into {}	ปล่อยเพื่อบันทึกลงใน {}
+Rename	เปลี่ยนชื่อ
+Open folder	เปิดโฟลเดอร์
+Change folder	เปลี่ยนโฟลเดอร์
+Move left	ย้ายไปทางซ้าย
+Move right	ย้ายไปทางขวา
+Delete tab	ลบแท็บ
+New tab	แท็บใหม่
+Folder for this tab	โฟลเดอร์ของแท็บนี้
+{} now saves to {}	{} จะบันทึกไปที่ {}
+Tab deleted. Its items moved to the first tab; files were not touched	ลบแท็บแล้ว รายการย้ายไปแท็บแรก ไฟล์ไม่ถูกแตะต้อง
+Everything	ทั้งหมด
+Delete category	ลบหมวดหมู่
+Category name	ชื่อหมวดหมู่
+Category	หมวดหมู่
+Change where this tab saves files	เปลี่ยนที่บันทึกไฟล์ของแท็บนี้
+Saves to {}	บันทึกที่ {}
+Open this folder	เปิดโฟลเดอร์นี้
+Drop files here, or add a link. Pictures, video, music and YouTube play right in LenDo	ลากไฟล์มาวาง หรือเพิ่มลิงก์ รูป วิดีโอ เพลง และ YouTube เปิดดูใน LenDo ได้เลย
+Copying	กำลังคัดลอก
+Show in folder	แสดงในโฟลเดอร์
+Copy path	คัดลอกที่อยู่ไฟล์
+Remove from Library	นำออกจากคลัง
+Remove and delete the file	นำออกและลบไฟล์
+Moved	ย้ายแล้ว
+Removed and the file was deleted	นำออกและลบไฟล์แล้ว
+Removed from Library. Ctrl+Z brings it back	นำออกจากคลังแล้ว กด Ctrl+Z เพื่อเอาคืน
+Loading	กำลังโหลด
+Can't open this picture	เปิดรูปนี้ไม่ได้
+The file is not there any more	ไม่พบไฟล์นี้แล้ว
+Tab	แท็บ
+Tags	แท็ก
+Remove tag	ลบแท็ก
+Add tag	เพิ่มแท็ก
+Side	ด้านข้าง
+Center	ตรงกลาง
+Open previews big in the middle	เปิดดูขนาดใหญ่ตรงกลาง
+Open previews beside the grid	เปิดดูด้านข้างรายการ
+What it is	งานอะไร
+Song or audio	เพลงหรือเสียง
+Budget	งบประมาณ
+Style and mood	สไตล์และอารมณ์
+Brief	บรีฟ
+What the client wants. Guests on the link can fill it in.	สิ่งที่ลูกค้าต้องการ แขกที่เปิดลิงก์กรอกได้
+Everyone on this board sees these answers, guests on the link too.	ทุกคนในบอร์ดนี้เห็นคำตอบ รวมถึงแขกที่เปิดลิงก์
+Share the board to let the client fill these in.	แชร์บอร์ดเพื่อให้ลูกค้ากรอกได้
+Add a question	เพิ่มคำถาม
+New question	คำถามใหม่
+Client link	ลิงก์สำหรับลูกค้า
+Anyone with the link opens it in a browser and types a name. No account needed.	ใครมีลิงก์ก็เปิดในเบราว์เซอร์แล้วพิมพ์ชื่อได้เลย ไม่ต้องมีบัญชี
+Create link	สร้างลิงก์
+Link is on	เปิดลิงก์อยู่
+Guests	แขก
+Link copied	คัดลอกลิงก์แล้ว
+Click again: the old link stops working	คลิกอีกครั้ง: ลิงก์เดิมจะใช้ไม่ได้
+Reset link	รีเซ็ตลิงก์
+The link is off. Guests can't open it until you turn it back on.	ลิงก์ปิดอยู่ แขกเปิดไม่ได้จนกว่าจะเปิดอีกครั้ง
+Guest, joined with the link	แขก เข้าผ่านลิงก์
+Remove guest	เอาแขกออก
+Guest removed	เอาแขกออกแล้ว
