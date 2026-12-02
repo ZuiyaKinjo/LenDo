@@ -636,3 +636,32 @@ I paid it	จ่ายแล้ว
 Not yet	ยังไม่ได้จ่าย
 Remove it	ลบออก
 Not yet asks again tomorrow	ถ้ายังไม่จ่าย จะถามอีกครั้งพรุ่งนี้
+Too many sign-in emails were sent in the last hour. Please try again a bit later.	มีการส่งอีเมลเข้าสู่ระบบมากเกินไปในชั่วโมงนี้ โปรดลองใหม่อีกครั้งภายหลัง
+That code did not work. Check it or ask for a new one.	รหัสไม่ถูกต้อง ลองตรวจดูหรือขอรหัสใหม่
+The server said no	เซิร์ฟเวอร์ปฏิเสธคำขอ
+Can't reach LenDo's server. Check your internet connection.	เชื่อมต่อเซิร์ฟเวอร์ LenDo ไม่ได้ ตรวจสอบอินเทอร์เน็ต
+Enter your email address	กรอกอีเมลของคุณ
+Please sign in again	โปรดเข้าสู่ระบบอีกครั้ง
+offline	ออฟไลน์
+Edit profile	แก้ไขโปรไฟล์
+Sign out	ออกจากระบบ
+Sign in to LenDo	เข้าสู่ระบบ LenDo
+Your account lets you share boards and designs with clients and colleagues. No password: we email you a 6-digit code.	บัญชีช่วยให้คุณแชร์บอร์ดและงานออกแบบกับลูกค้าและเพื่อนร่วมงาน ไม่ต้องใช้รหัสผ่าน เราจะส่งรหัส 6 หลักทางอีเมล
+Sending	กำลังส่ง
+Email me a code	ส่งรหัสให้ฉัน
+Check your email	ตรวจอีเมลของคุณ
+We sent a 6-digit code to {}. It can take a minute, and it may land in spam.	ส่งรหัส 6 หลักไปที่ {} แล้ว อาจใช้เวลาสักครู่ และอาจอยู่ในโฟลเดอร์สแปม
+Checking	กำลังตรวจสอบ
+Sign in	เข้าสู่ระบบ
+Use a different email	ใช้อีเมลอื่น
+Send a new code	ส่งรหัสใหม่
+What should people call you?	ให้คนอื่นเรียกคุณว่าอะไร
+Clients and colleagues see this name on shared boards and designs.	ลูกค้าและเพื่อนร่วมงานจะเห็นชื่อนี้บนบอร์ดและงานออกแบบที่แชร์
+Display name	ชื่อที่แสดง
+Continue	ต่อไป
+Your account	บัญชีของคุณ
+Account	บัญชี
+Change picture	เปลี่ยนรูป
+Save	บันทึก
+Saving	กำลังบันทึก
+Clients and colleagues see your name and picture on shared boards and designs.	ลูกค้าและเพื่อนร่วมงานจะเห็นชื่อและรูปของคุณบนบอร์ดและงานออกแบบที่แชร์

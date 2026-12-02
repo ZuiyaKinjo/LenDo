@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod account;
 mod anim;
 mod audio;
 mod backdrop;
@@ -118,6 +119,13 @@ struct App {
     snap_hash: u64,
     backdrop: backdrop::Backdrop,
     logo: Option<egui::TextureHandle>,
+    account: account::Account,
+    /// sign-in screen drafts
+    signin_email: String,
+    signin_code: String,
+    signin_name: String,
+    /// `--no-sign-in` (debug builds only) skips the sign-in screen for screenshots
+    skip_sign_in: bool,
 }
 
 impl App {
@@ -154,6 +162,11 @@ impl App {
             snap: Db::default(),
             snap_hash: 0,
             backdrop: Default::default(),
+            account: account::Account::load(&cc.egui_ctx),
+            signin_email: String::new(),
+            signin_code: String::new(),
+            signin_name: String::new(),
+            skip_sign_in: false,
             logo: image::load_from_memory(include_bytes!("../assets/logo.png")).ok().map(|i| {
                 let i = i.to_rgba8();
                 let ci = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
@@ -195,6 +208,7 @@ impl App {
             }
         }
         app.lang_override = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
+        app.skip_sign_in = cfg!(debug_assertions) && args.iter().any(|a| a == "--no-sign-in");
         app.snap = app.db.clone();
         app.snap_hash = content_hash(&app.db);
         if app.db.settings.check_updates {
@@ -285,7 +299,9 @@ impl App {
                 }
             });
         });
-        ui.add_space(24.0);
+        ui.add_space(16.0);
+        self.profile_row(ui, nav);
+        ui.add_space(16.0);
 
         // the active row's surface slides to wherever the active row is
         let ind_id = egui::Id::new("nav-active");
@@ -306,7 +322,7 @@ impl App {
         ];
         for (gi, (title, pages)) in groups.iter().enumerate() {
             if gi > 0 {
-                ui.add_space(20.0);
+                ui.add_space(16.0);
             }
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
@@ -330,6 +346,138 @@ impl App {
             ui.add_space(8.0);
             self.timer_box(ui);
             self.update_box(ui);
+        });
+    }
+
+    /// You, at the top of the sidebar: picture, name and email. Click for your account settings.
+    fn profile_row(&mut self, ui: &mut egui::Ui, nav: &mut Nav) {
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
+        let r = egui::Rect::from_min_max(egui::pos2(rect.left() + 12.0, rect.top()), egui::pos2(rect.right() - 12.0, rect.bottom()));
+        let h = anim::flag(ui.ctx(), resp.id, resp.hovered(), anim::FAST);
+        if h > 0.01 {
+            ui.painter().rect_filled(r, cr(10), dim(CARD, h));
+        }
+        let name = if self.skip_sign_in && self.account.name().is_empty() { "Preview".to_string() } else { self.account.name() };
+        let email = self.account.email();
+        avatar(ui.painter(), egui::pos2(r.left() + 24.0, r.center().y), 16.0, self.account.avatar().as_ref(), &name);
+        let text_left = r.left() + 48.0;
+        let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(text_left, r.top()), egui::pos2(r.right() - 8.0, r.bottom())));
+        clip.text(egui::pos2(text_left, r.center().y - 8.0), Align2::LEFT_CENTER, &name, fm(13.0), TEXT);
+        let sub = if self.account.offline() { format!("{} · {}", email, i18n::tr("offline")) } else { email };
+        clip.text(egui::pos2(text_left, r.center().y + 9.0), Align2::LEFT_CENTER, sub, f(11.0), MUTED);
+        if resp.on_hover_text(i18n::tr("Your account")).clicked() {
+            nav.goto = Some(Page::Settings);
+        }
+        let account = self.account.clone();
+        menu::context(ui, r, "profile-row", |m| {
+            if menu::item(m, ph::USER_CIRCLE, i18n::tr("Edit profile")) {
+                nav.goto = Some(Page::Settings);
+            }
+            menu::separator(m);
+            if menu::danger(m, ph::SIGN_OUT, i18n::tr("Sign out")) {
+                account.sign_out();
+            }
+        });
+    }
+
+    /// Full-window sign-in: email, then a 6-digit code, then a display name the first time.
+    fn sign_in_screen(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG_DEEP)).show(ctx, |ui| {
+            let full = ui.max_rect();
+            let w = 400.0;
+            let card = egui::Rect::from_center_size(full.center() - vec2(0.0, 24.0), vec2(w, 420.0));
+            let k = anim::enter(ctx, "signin-card", 0.0, anim::SLOW);
+            let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card.translate(vec2(0.0, (1.0 - k) * 12.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+            cui.multiply_opacity(k);
+            let ui = &mut cui;
+            if let Some(tex) = &self.logo {
+                let h = 28.0;
+                let size = vec2(tex.size_vec2().x / tex.size_vec2().y * h, h);
+                let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+            ui.add_space(28.0);
+            let busy = self.account.busy();
+            let step = self.account.step();
+            let field = |ui: &mut egui::Ui, value: &mut String, hint: &str, big: bool| {
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY)
+                        .font(if big { mono(24.0) } else { f(15.0) })
+                        .horizontal_align(if big { egui::Align::Center } else { egui::Align::Min })
+                        .margin(vec2(12.0, 10.0)),
+                )
+            };
+            match step {
+                account::Step::Email | account::Step::Ready => {
+                    ui.label(RichText::new(i18n::tr("Sign in to LenDo")).font(f(24.0)).color(TEXT));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(i18n::tr("Your account lets you share boards and designs with clients and colleagues. No password: we email you a 6-digit code.")).font(f(13.0)).color(TEXT2));
+                    ui.add_space(20.0);
+                    ui.label(RichText::new(i18n::tr("Email")).font(f(12.0)).color(TEXT2));
+                    let r = field(ui, &mut self.signin_email, "you@example.com", false);
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.add_space(12.0);
+                    let go = ui.add_enabled_ui(!busy, |ui| ui.add_sized([w, 40.0], egui::Button::new(RichText::new(if busy { i18n::tr("Sending") } else { i18n::tr("Email me a code") }).font(fm(14.0)).color(BG_DEEP)).fill(TEXT))).inner.clicked();
+                    if (go || enter) && !busy {
+                        self.signin_code.clear();
+                        self.account.send_code(ctx, self.signin_email.clone());
+                    }
+                }
+                account::Step::Code(email) => {
+                    ui.label(RichText::new(i18n::tr("Check your email")).font(f(24.0)).color(TEXT));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(i18n::fmt(i18n::tr("We sent a 6-digit code to {}. It can take a minute, and it may land in spam."), &[&email])).font(f(13.0)).color(TEXT2));
+                    ui.add_space(20.0);
+                    let r = field(ui, &mut self.signin_code, "000000", true);
+                    self.signin_code.retain(|c| c.is_ascii_digit());
+                    self.signin_code.truncate(10);
+                    if !r.has_focus() && !busy && self.signin_code.is_empty() {
+                        r.request_focus();
+                    }
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.add_space(12.0);
+                    let ready = self.signin_code.len() >= 6;
+                    let go = ui.add_enabled_ui(!busy && ready, |ui| ui.add_sized([w, 40.0], egui::Button::new(RichText::new(if busy { i18n::tr("Checking") } else { i18n::tr("Sign in") }).font(fm(14.0)).color(BG_DEEP)).fill(TEXT))).inner.clicked();
+                    if (go || (enter && ready)) && !busy {
+                        self.account.verify(ctx, self.signin_code.clone());
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(i18n::tr("Use a different email")).color(TEXT2)).frame(false)).clicked() {
+                            self.account.back_to_email();
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add_enabled(!busy, egui::Button::new(RichText::new(i18n::tr("Send a new code")).color(TEXT2)).frame(false)).clicked() {
+                                self.signin_code.clear();
+                                self.account.send_code(ctx, email.clone());
+                            }
+                        });
+                    });
+                }
+                account::Step::Name => {
+                    ui.label(RichText::new(i18n::tr("What should people call you?")).font(f(24.0)).color(TEXT));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(i18n::tr("Clients and colleagues see this name on shared boards and designs.")).font(f(13.0)).color(TEXT2));
+                    ui.add_space(20.0);
+                    ui.label(RichText::new(i18n::tr("Display name")).font(f(12.0)).color(TEXT2));
+                    let r = field(ui, &mut self.signin_name, "", false);
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.add_space(12.0);
+                    let ok = !self.signin_name.trim().is_empty();
+                    let go = ui.add_enabled_ui(!busy && ok, |ui| ui.add_sized([w, 40.0], egui::Button::new(RichText::new(i18n::tr("Continue")).font(fm(14.0)).color(BG_DEEP)).fill(TEXT))).inner.clicked();
+                    if (go || (enter && ok)) && !busy {
+                        self.account.set_name(ctx, self.signin_name.clone());
+                    }
+                }
+            }
+            if let Some(e) = self.account.error() {
+                ui.add_space(12.0);
+                ui.label(RichText::new(e).font(f(13.0)).color(NEG));
+            }
+            ui.painter().text(egui::pos2(full.center().x, full.bottom() - 24.0), Align2::CENTER_CENTER, format!("{} · v{}", i18n::tr("Made by Zuiya Kinjo"), updater::VERSION), f(11.0), MUTED);
         });
     }
 
@@ -399,6 +547,10 @@ impl App {
     }
 
     fn timer_box(&mut self, ui: &mut egui::Ui) {
+        // only while a timer runs; the sidebar needs the room otherwise
+        if self.db.timer.is_none() {
+            return;
+        }
         let w = ui.available_width() - 24.0;
         ui.horizontal(|ui| {
             ui.add_space(12.0);
@@ -557,6 +709,24 @@ fn content_hash(db: &Db) -> u64 {
     h.finish()
 }
 
+/// A round profile picture, or the first letter of the name on a quiet disc.
+pub fn avatar(pa: &egui::Painter, center: egui::Pos2, radius: f32, tex: Option<&egui::TextureHandle>, name: &str) {
+    let r = egui::Rect::from_center_size(center, vec2(radius * 2.0, radius * 2.0));
+    match tex {
+        Some(t) => {
+            pa.add(egui::Shape::Rect(
+                egui::epaint::RectShape::filled(r, egui::CornerRadius::same(radius.min(255.0) as u8), egui::Color32::WHITE)
+                    .with_texture(t.id(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))),
+            ));
+        }
+        None => {
+            pa.circle_filled(center, radius, RAISED_HI);
+            let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            pa.text(center, Align2::CENTER_CENTER, letter, fm(radius * 0.9), TEXT);
+        }
+    }
+}
+
 /// tiny helper for translucent white
 struct Color32Ext;
 impl Color32Ext {
@@ -575,6 +745,14 @@ impl eframe::App for App {
         if self.last_page != Some(self.page) {
             self.last_page = Some(self.page);
             anim::bump_visit(ctx);
+        }
+        self.account.tick();
+        self.account.sync_avatar(ctx);
+        if !self.skip_sign_in && self.account.step() != account::Step::Ready {
+            self.sign_in_screen(ctx);
+            let closing = ctx.input(|i| i.viewport().close_requested());
+            self.save(closing);
+            return;
         }
         let presenting = self.page == Page::Design && self.design.presenting();
         let theme = self.db.settings.theme.clone();
@@ -633,7 +811,7 @@ impl eframe::App for App {
                 Page::Clients => pages::clients::show(ui, &mut self.clients, db, media, &mut nav),
                 Page::Earnings => pages::earnings::show(ui, &mut self.earn, db, &mut nav),
                 Page::Library => pages::library::show(ui, &mut self.lib, db, &mut nav),
-                Page::Settings => pages::settings::show(ui, &mut self.settings, db, media, &self.updater, &self.backdrop, &mut nav),
+                Page::Settings => pages::settings::show(ui, &mut self.settings, db, media, &self.updater, &self.backdrop, &self.account, &mut nav),
             }
         });
         if !presenting {

@@ -9,14 +9,18 @@ use egui_phosphor::regular as ph;
 
 #[derive(Default)]
 pub struct State {
+    /// display name being edited; None until the field is touched
+    name: Option<String>,
     message: Option<String>,
     confirm_reset: bool,
 }
 
-pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut crate::media::Media, upd: &crate::updater::Updater, backdrop: &crate::backdrop::Backdrop, _nav: &mut Nav) {
+pub fn show(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut crate::media::Media, upd: &crate::updater::Updater, backdrop: &crate::backdrop::Backdrop, account: &crate::account::Account, _nav: &mut Nav) {
     page_header(ui, crate::i18n::tr("Preferences and data"), crate::i18n::tr("Settings"), |_| {});
     egui::ScrollArea::vertical().id_salt("settings-page").auto_shrink(false).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(720.0));
+        account_panel(ui, st, account);
+        ui.add_space(16.0);
         panel_frame(24).show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, crate::i18n::tr("General"));
@@ -284,5 +288,59 @@ fn theme_panel(ui: &mut Ui, db: &mut Db, media: &mut crate::media::Media, backdr
         ui.add_space(4.0);
         ui.add(egui::Slider::new(&mut t.boxes, 0.0..=1.0).step_by(0.01).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(crate::i18n::tr("Boxes")));
         ui.label(muted(crate::i18n::tr("Opacity of cards, panels and toolbars. Over an image, what shows through them is blurred by Box blur.")));
+    });
+}
+
+/// Your account: picture, display name, email, sign out.
+fn account_panel(ui: &mut Ui, st: &mut State, account: &crate::account::Account) {
+    panel_frame(24).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_title(ui, crate::i18n::tr("Account"));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(72.0, 72.0), egui::Sense::click());
+            let name = account.name();
+            crate::avatar(ui.painter(), r.center(), 36.0, account.avatar().as_ref(), &name);
+            let h = crate::anim::flag(ui.ctx(), resp.id, resp.hovered(), crate::anim::FAST);
+            if h > 0.01 {
+                ui.painter().circle_filled(r.center(), 36.0, egui::Color32::from_black_alpha((140.0 * h) as u8));
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ph::CAMERA, f(20.0), dim(TEXT, h));
+            }
+            if resp.on_hover_text(crate::i18n::tr("Change picture")).clicked() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]).pick_file() {
+                    account.set_avatar_from(ui.ctx(), p);
+                }
+            }
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(crate::i18n::tr("Display name")).font(f(12.0)).color(TEXT2));
+                let draft = st.name.get_or_insert_with(|| name.clone());
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::singleline(draft).desired_width(260.0).margin(egui::vec2(10.0, 6.0)));
+                    let changed = draft.trim() != name && !draft.trim().is_empty();
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.add_enabled(changed && !account.busy(), egui::Button::new(crate::i18n::tr("Save"))).clicked() || (enter && changed) {
+                        account.set_name(ui.ctx(), draft.clone());
+                    }
+                });
+                ui.label(meta(account.email()));
+            });
+        });
+        if account.busy() {
+            ui.label(muted(crate::i18n::tr("Saving")));
+        }
+        if let Some(e) = account.error() {
+            ui.label(RichText::new(e).color(NEG));
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(muted(crate::i18n::tr("Clients and colleagues see your name and picture on shared boards and designs.")));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ghost_button(ui, ph::SIGN_OUT, crate::i18n::tr("Sign out")).clicked() {
+                    st.name = None;
+                    account.sign_out();
+                }
+            });
+        });
     });
 }
