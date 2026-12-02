@@ -450,6 +450,22 @@ pub struct Item {
     pub stroke: f32,
     /// pen color with opacity
     pub ink: [u8; 4],
+    // Style. Every field's zero or None means "the kind's own look", so old boards are unchanged.
+    /// text size in board units
+    pub font: f32,
+    /// 1 regular, 2 bold
+    pub weight: u8,
+    pub italic: bool,
+    pub underline: bool,
+    /// 1 left, 2 center, 3 right
+    pub align: u8,
+    pub text_color: Option<[u8; 4]>,
+    pub fill: Option<[u8; 4]>,
+    pub line: Option<[u8; 4]>,
+    pub line_w: Option<f32>,
+    pub round: Option<f32>,
+    /// 0 solid to 1 invisible
+    pub fade: f32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -460,6 +476,12 @@ pub struct Link {
     /// 0 straight, 1 curved, 2 elbow
     pub style: u8,
     pub dashed: bool,
+    /// None follows the board's arrow color
+    pub color: Option<[u8; 3]>,
+    /// line width; 0 is the usual 1.5
+    pub width: f32,
+    /// 0 a head at the end, 1 both ends, 2 none
+    pub heads: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

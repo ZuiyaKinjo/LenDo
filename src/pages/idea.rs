@@ -437,6 +437,8 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
 
     pa.extend(backdrop_shapes(&v, &db.boards[bi], full));
 
+    // the stroke being drawn; painted after the items so it is on top while the pen is down
+    let mut live: Option<(Vec<Pos2>, f32, Color32)> = None;
     // the pen: press and drag anywhere on the board; a click makes a dot
     if st.tool == Tool::Pen {
         let (pressed, down, ptr) = ui.ctx().input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
@@ -456,7 +458,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         let ink = pen_color(st.pen_ink, st.highlighter);
         if !st.stroke.is_empty() {
             let pts: Vec<Pos2> = st.stroke.iter().map(|p| v.to_screen(*p)).collect();
-            paint_stroke(&pa, &pts, width * v.zoom, ink);
+            live = Some((pts, width * v.zoom, ink));
         }
         if !down && !st.stroke.is_empty() {
             let pts = std::mem::take(&mut st.stroke);
@@ -729,6 +731,9 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
 
     let light = db.boards[bi].bg.is_some_and(|c| luma(c) > 140.0);
     draw_items(&pa, ui.ctx(), &v, &order, media, full, st.editing, true, light);
+    if let Some((pts, w, ink)) = &live {
+        paint_stroke(&pa, pts, *w, *ink);
+    }
 
     // connectors
     let right_click = ui.ctx().input(|i| i.pointer.secondary_clicked());
@@ -737,7 +742,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         let (Some(a), Some(bb)) = (items.iter().find(|i| i.id == l.from), items.iter().find(|i| i.id == l.to)) else { continue };
         let path = link_path(v.rect(a), v.rect(bb), l.style);
         let hot = ptr.is_some_and(|p| dist_to_path(p, &path) < 8.0) && st.tool == Tool::Select;
-        draw_link(&pa, &path, l.dashed, hot, link_color(&db.boards[bi]));
+        draw_link(&pa, &path, l, hot, link_color(&db.boards[bi]));
         // only the arrow under the right-click competes for the menu
         let hit = if right_click && st.link_hit == Some(k) { ptr.map(|p| Rect::from_center_size(p, vec2(4.0, 4.0))).unwrap_or(Rect::NOTHING) } else { Rect::NOTHING };
         let (from, to) = (l.from, l.to);
@@ -753,6 +758,26 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
             }
             if crate::menu::item(m, if lk.dashed { ph::CHECK } else { ph::LINE_SEGMENTS }, tr("Dashed")) {
                 lk.dashed = !lk.dashed;
+            }
+            crate::menu::separator(m);
+            for (heads, label, icon) in [(0u8, tr("Head at the end"), ph::ARROW_RIGHT), (1, tr("Heads at both ends"), ph::ARROWS_LEFT_RIGHT), (2, tr("No heads"), ph::MINUS)] {
+                if crate::menu::item(m, if lk.heads == heads { ph::CHECK } else { icon }, label) {
+                    lk.heads = heads;
+                }
+            }
+            crate::menu::separator(m);
+            for (w, label) in [(0.0f32, tr("Thin")), (3.0, tr("Medium")), (6.0, tr("Thick"))] {
+                if crate::menu::item(m, if lk.width == w { ph::CHECK } else { ph::LINE_SEGMENT }, label) {
+                    lk.width = w;
+                }
+            }
+            crate::menu::separator(m);
+            if let Some(c) = crate::menu::swatches(m, lk.color.and_then(|c| (0..CLIP.len() as u8).find(|&k| { let x = clip(k); [x.r(), x.g(), x.b()] == c })).unwrap_or(255)) {
+                let x = clip(c);
+                lk.color = Some([x.r(), x.g(), x.b()]);
+            }
+            if lk.color.is_some() && crate::menu::item(m, ph::ARROW_COUNTER_CLOCKWISE, tr("Board color")) {
+                lk.color = None;
             }
             if crate::menu::item(m, ph::ARROWS_LEFT_RIGHT, tr("Reverse direction")) {
                 std::mem::swap(&mut lk.from, &mut lk.to);
@@ -787,7 +812,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                     if from != it.id {
                         let b = &mut db.boards[bi];
                         if !b.links.iter().any(|l| (l.from == from && l.to == it.id) || (l.to == from && l.from == it.id)) {
-                            b.links.push(Link { from, to: it.id, style: st.arrow, dashed: false });
+                            b.links.push(Link { from, to: it.id, style: st.arrow, ..Default::default() });
                         }
                     }
                     st.connect_from = None;
@@ -1103,11 +1128,15 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         let zoom = v.zoom;
         if let Some(it) = db.boards[bi].items.iter_mut().find(|i| i.id == eid) {
             let r = v.rect(it);
-            let (font, color, inner) = match it.kind {
-                ItemKind::Sticky => (f((17.0 * zoom).max(6.0)), Color32::from_rgb(28, 24, 20), r.shrink(16.0 * zoom)),
-                ItemKind::Text => (fm((26.0 * zoom).max(6.0)), if light { Color32::from_rgb(0x1e, 0x1e, 0x22) } else { TEXT }, r),
-                ItemKind::Section => (fm((14.0 * zoom).max(9.0)), TEXT, Rect::from_min_size(r.min - vec2(-8.0, 28.0), vec2(r.width().min(320.0), 24.0))),
-                _ => (f((16.0 * zoom).max(6.0)), if light { Color32::from_rgb(0x1e, 0x1e, 0x22) } else { TEXT }, Rect::from_center_size(r.center(), vec2(r.width() - 24.0 * zoom, 24.0 * zoom))),
+            let lk = look(it, light);
+            let size = (lk.size * zoom).max(6.0);
+            let font = if lk.bold { fm(size) } else { f(size) };
+            let color = if it.kind == ItemKind::Section { TEXT } else { lk.text.gamma_multiply(lk.alpha.max(0.4)) };
+            let inner = match it.kind {
+                ItemKind::Sticky => r.shrink(16.0 * zoom),
+                ItemKind::Text => r,
+                ItemKind::Section => Rect::from_min_size(r.min - vec2(-8.0, size + 14.0), vec2(r.width().max(320.0), size + 4.0)),
+                _ => Rect::from_center_size(r.center(), vec2(r.width() - 24.0 * zoom, size * 1.4)),
             };
             let resp = ui.put(
                 inner,
@@ -1117,7 +1146,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                     .frame(false)
                     .margin(vec2(0.0, 0.0))
                     .desired_width(inner.width())
-                    .horizontal_align(if matches!(it.kind, ItemKind::Rect | ItemKind::Ellipse) { egui::Align::Center } else { egui::Align::Min }),
+                    .horizontal_align(lk.align),
             );
             if !resp.has_focus() && !resp.lost_focus() {
                 resp.request_focus();
@@ -1237,6 +1266,294 @@ fn tool_btn(ui: &mut Ui, st: &mut State, tool: Tool, icon: &str, tip: &str) {
     if resp.on_hover_text(tip).clicked() {
         st.tool = tool;
         st.connect_from = None;
+    }
+}
+
+/// A small square button in the style bar; `on` shows it pressed.
+fn bar_btn(ui: &mut Ui, icon: &str, on: bool, tip: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let h = crate::anim::flag(ui.ctx(), resp.id, on || resp.hovered(), crate::anim::FAST);
+    if h > 0.01 {
+        ui.painter().rect_filled(r, cr(8), dim(if on { RAISED_HI } else { RAISED }, h));
+    }
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon, f(16.0), if on { TEXT } else { TEXT2 });
+    resp.on_hover_text(tip).clicked()
+}
+
+fn bar_sep(ui: &mut Ui) {
+    ui.add_space(6.0);
+    let (sep, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
+    ui.painter().rect_filled(sep, 0.0, HAIR_STRONG);
+    ui.add_space(6.0);
+}
+
+fn bar_label(ui: &mut Ui, s: &str) {
+    ui.label(RichText::new(s).font(f(12.0)).color(TEXT2));
+}
+
+/// The board colors plus white and black as dots; returns the one clicked.
+fn bar_dots(ui: &mut Ui, current: Color32) -> Option<Color32> {
+    let mut out = None;
+    let extra = [Color32::from_rgb(0xf4, 0xf4, 0xf2), Color32::from_rgb(0x1c, 0x1c, 0x1e)];
+    for c in CLIP.iter().copied().chain(extra) {
+        let (r, resp) = ui.allocate_exact_size(vec2(20.0, 30.0), Sense::click());
+        ui.painter().circle_filled(r.center(), 7.0, c);
+        ui.painter().circle_stroke(r.center(), 7.0, Stroke::new(1.0, Color32::from_white_alpha(30)));
+        let same = current.r() == c.r() && current.g() == c.g() && current.b() == c.b();
+        if same {
+            ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.5, TEXT));
+        } else if resp.hovered() {
+            ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.0, TEXT2));
+        }
+        if resp.clicked() {
+            out = Some(c);
+        }
+    }
+    out
+}
+
+/// A labelled color well with opacity; returns the new color when it changes.
+fn bar_well(ui: &mut Ui, label: &str, c: Color32) -> Option<[u8; 4]> {
+    bar_label(ui, label);
+    let mut v = c.to_srgba_unmultiplied();
+    ui.color_edit_button_srgba_unmultiplied(&mut v).changed().then_some(v)
+}
+
+fn bar_slider(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, shown: impl Fn(f32) -> String, tip: &str) -> bool {
+    ui.spacing_mut().slider_width = 84.0;
+    let log = *range.start() > 0.0 && *range.end() / *range.start() >= 10.0;
+    let ch = ui.add(egui::Slider::new(v, range).logarithmic(log).show_value(false)).on_hover_text(tip).changed();
+    ui.label(RichText::new(shown(*v)).font(mono(11.0)).color(TEXT2));
+    ch
+}
+
+type Change = Box<dyn Fn(&mut Item)>;
+
+/// Style for what is selected: colors, text, borders, corners, see-through and stacking order.
+fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
+    if st.tool != Tool::Select || st.drag.is_some() {
+        return;
+    }
+    let Some(sel) = st.selected else { return };
+    let Some(base) = db.boards[bi].items.iter().find(|i| i.id == sel).cloned() else { return };
+    let targets: Vec<u64> = if st.picked.len() > 1 { st.picked.clone() } else { vec![sel] };
+    let light = db.boards[bi].bg.is_some_and(|c| luma(c) > 140.0);
+    let lk = look(&base, light);
+    let kind = base.kind;
+    let has_text = matches!(kind, ItemKind::Sticky | ItemKind::Text | ItemKind::Rect | ItemKind::Ellipse | ItemKind::Section);
+    let mut ch: Vec<Change> = vec![];
+    let mut order: Option<i8> = None;
+
+    let k = crate::anim::enter(ui.ctx(), "style-bar", 0.0, crate::anim::MED);
+    let at = pos2(full.center().x, full.bottom() - 86.0 + (1.0 - k) * 8.0);
+    egui::Area::new(egui::Id::new("idea-style")).order(egui::Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(at).show(ui.ctx(), |ui| {
+        ui.multiply_opacity(k);
+        egui::Frame::NONE
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, HAIR_STRONG))
+            .corner_radius(cr(12))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(80) })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
+                // first row: color and shape
+                ui.horizontal(|ui| {
+                    match kind {
+                        ItemKind::Draw => {
+                            let ink = Color32::from_rgb(base.ink[0], base.ink[1], base.ink[2]);
+                            if let Some(c) = bar_dots(ui, ink) {
+                                ch.push(Box::new(move |x| x.ink = [c.r(), c.g(), c.b(), x.ink[3]]));
+                            }
+                            let mut rgb = [base.ink[0], base.ink[1], base.ink[2]];
+                            if ui.color_edit_button_srgb(&mut rgb).on_hover_text(tr("Any color")).changed() {
+                                ch.push(Box::new(move |x| x.ink = [rgb[0], rgb[1], rgb[2], x.ink[3]]));
+                            }
+                            bar_sep(ui);
+                            bar_label(ui, tr("Size"));
+                            let mut s = base.stroke;
+                            if bar_slider(ui, &mut s, 1.0..=60.0, |v| format!("{v:.0}"), tr("Size")) {
+                                ch.push(Box::new(move |x| x.stroke = s));
+                            }
+                        }
+                        ItemKind::Text => {
+                            if let Some(c) = bar_dots(ui, lk.text) {
+                                ch.push(Box::new(move |x| x.text_color = Some([c.r(), c.g(), c.b(), 255])));
+                            }
+                            if let Some(c) = bar_well(ui, "", lk.text) {
+                                ch.push(Box::new(move |x| x.text_color = Some(c)));
+                            }
+                            bar_sep(ui);
+                            if let Some(c) = bar_well(ui, tr("Fill"), lk.fill) {
+                                ch.push(Box::new(move |x| x.fill = Some(c)));
+                            }
+                        }
+                        ItemKind::Image => {}
+                        _ => {
+                            // the board colors pick the item's color; fill and border follow it
+                            let cur = if kind == ItemKind::Section { Color32::TRANSPARENT } else { clip(base.color) };
+                            if let Some(c) = bar_dots(ui, cur) {
+                                match CLIP.iter().position(|x| *x == c) {
+                                    Some(i) => ch.push(Box::new(move |x| {
+                                        x.color = i as u8;
+                                        x.fill = None;
+                                        x.line = None;
+                                    })),
+                                    None => {
+                                        let fill = if kind == ItemKind::Sticky { c } else { dim(c, 0.18) };
+                                        let (fa, la) = (fill.to_srgba_unmultiplied(), c.to_srgba_unmultiplied());
+                                        ch.push(Box::new(move |x| {
+                                            x.fill = Some(fa);
+                                            x.line = Some(la);
+                                        }));
+                                    }
+                                }
+                            }
+                            bar_sep(ui);
+                            if let Some(c) = bar_well(ui, tr("Fill"), lk.fill) {
+                                ch.push(Box::new(move |x| x.fill = Some(c)));
+                            }
+                        }
+                    }
+                    if !matches!(kind, ItemKind::Draw) {
+                        if kind != ItemKind::Image {
+                            ui.add_space(6.0);
+                        }
+                        if let Some(c) = bar_well(ui, tr("Border"), lk.line) {
+                            ch.push(Box::new(move |x| {
+                                x.line = Some(c);
+                                if x.line_w.unwrap_or(0.0) <= 0.0 && matches!(x.kind, ItemKind::Sticky | ItemKind::Text | ItemKind::Image) {
+                                    x.line_w = Some(2.0);
+                                }
+                            }));
+                        }
+                        let mut w = lk.line_w;
+                        if bar_slider(ui, &mut w, 0.0..=16.0, |v| format!("{v:.0}"), tr("Border width")) {
+                            ch.push(Box::new(move |x| x.line_w = Some(w)));
+                        }
+                        if kind != ItemKind::Ellipse {
+                            bar_sep(ui);
+                            bar_label(ui, tr("Corners"));
+                            let mut rr = lk.round;
+                            if bar_slider(ui, &mut rr, 0.0..=80.0, |v| format!("{v:.0}"), tr("Corners")) {
+                                ch.push(Box::new(move |x| x.round = Some(rr)));
+                            }
+                        }
+                    }
+                });
+                // second row: text, see-through and order
+                ui.horizontal(|ui| {
+                    if has_text {
+                        bar_label(ui, tr("Text"));
+                        let mut s = lk.size;
+                        if bar_slider(ui, &mut s, 8.0..=160.0, |v| format!("{v:.0}"), tr("Text size")) {
+                            ch.push(Box::new(move |x| x.font = s.round()));
+                        }
+                        ui.add_space(4.0);
+                        if bar_btn(ui, ph::TEXT_B, lk.bold, tr("Bold")) {
+                            let w = if lk.bold { 1 } else { 2 };
+                            ch.push(Box::new(move |x| x.weight = w));
+                        }
+                        if bar_btn(ui, ph::TEXT_ITALIC, lk.italic, tr("Italic")) {
+                            let v = !lk.italic;
+                            ch.push(Box::new(move |x| x.italic = v));
+                        }
+                        if bar_btn(ui, ph::TEXT_UNDERLINE, lk.underline, tr("Underline")) {
+                            let v = !lk.underline;
+                            ch.push(Box::new(move |x| x.underline = v));
+                        }
+                        if kind != ItemKind::Section {
+                            ui.add_space(4.0);
+                            for (a, icon, tip) in [(1u8, ph::TEXT_ALIGN_LEFT, tr("Align left")), (2, ph::TEXT_ALIGN_CENTER, tr("Align center")), (3, ph::TEXT_ALIGN_RIGHT, tr("Align right"))] {
+                                let on = matches!((a, lk.align), (1, egui::Align::Min) | (2, egui::Align::Center) | (3, egui::Align::Max));
+                                if bar_btn(ui, icon, on, tip) {
+                                    ch.push(Box::new(move |x| x.align = a));
+                                }
+                            }
+                        }
+                        if kind != ItemKind::Text {
+                            ui.add_space(4.0);
+                            if let Some(c) = bar_well(ui, "", lk.text) {
+                                ch.push(Box::new(move |x| x.text_color = Some(c)));
+                            }
+                        }
+                        bar_sep(ui);
+                    }
+                    bar_label(ui, tr("Opacity"));
+                    let mut op = 1.0 - base.fade;
+                    if bar_slider(ui, &mut op, 0.05..=1.0, |v| format!("{:.0}%", v * 100.0), tr("Opacity")) {
+                        ch.push(Box::new(move |x| x.fade = 1.0 - op));
+                    }
+                    if kind != ItemKind::Section {
+                        bar_sep(ui);
+                        for (step, icon, tip) in [(2i8, ph::ARROW_LINE_UP, tr("Bring to front")), (1, ph::ARROW_UP, tr("Bring forward")), (-1, ph::ARROW_DOWN, tr("Send backward")), (-2, ph::ARROW_LINE_DOWN, tr("Send to back"))] {
+                            if bar_btn(ui, icon, false, tip) {
+                                order = Some(step);
+                            }
+                        }
+                    }
+                    bar_sep(ui);
+                    if bar_btn(ui, ph::ARROW_COUNTER_CLOCKWISE, false, tr("Reset style")) {
+                        ch.push(Box::new(|x| {
+                            let keep = std::mem::take(x);
+                            *x = Item {
+                                id: keep.id,
+                                kind: keep.kind,
+                                x: keep.x,
+                                y: keep.y,
+                                w: keep.w,
+                                h: keep.h,
+                                color: keep.color,
+                                text: keep.text,
+                                image: keep.image,
+                                rot: keep.rot,
+                                flip_x: keep.flip_x,
+                                flip_y: keep.flip_y,
+                                pts: keep.pts,
+                                base: keep.base,
+                                stroke: keep.stroke,
+                                ink: keep.ink,
+                                ..Default::default()
+                            };
+                        }));
+                    }
+                });
+            });
+    });
+
+    let b = &mut db.boards[bi];
+    if !ch.is_empty() {
+        for x in b.items.iter_mut().filter(|x| targets.contains(&x.id)) {
+            for c in &ch {
+                c(x);
+            }
+        }
+    }
+    match order {
+        Some(2) => {
+            let (mut moved, rest): (Vec<Item>, Vec<Item>) = b.items.drain(..).partition(|x| targets.contains(&x.id));
+            b.items = rest;
+            b.items.append(&mut moved);
+        }
+        Some(-2) => {
+            let (mut moved, rest): (Vec<Item>, Vec<Item>) = b.items.drain(..).partition(|x| targets.contains(&x.id));
+            moved.extend(rest);
+            b.items = moved;
+        }
+        Some(1) => {
+            for i in (0..b.items.len().saturating_sub(1)).rev() {
+                if targets.contains(&b.items[i].id) && !targets.contains(&b.items[i + 1].id) {
+                    b.items.swap(i, i + 1);
+                }
+            }
+        }
+        Some(-1) => {
+            for i in 1..b.items.len() {
+                if targets.contains(&b.items[i].id) && !targets.contains(&b.items[i - 1].id) {
+                    b.items.swap(i, i - 1);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1469,6 +1786,8 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
         });
     }
 
+    style_bar(ui, st, db, bi, full);
+
     if st.tool == Tool::Connect {
         let msg = if st.connect_from.is_some() { crate::i18n::tr("Now click the item the arrow points to") } else { crate::i18n::tr("Click the item the arrow starts from") };
         floating(ui, Rect::from_min_size(pos2(full.center().x - 230.0, full.bottom() - 132.0), vec2(10.0, 10.0)), "idea-hint", |ui| {
@@ -1646,27 +1965,131 @@ fn outline(pa: &egui::Painter, r: Rect, rot: f32, stroke: Stroke) {
     }
 }
 
-fn draw_link(pa: &egui::Painter, path: &[Pos2], dashed: bool, hot: bool, base: Color32) {
+fn draw_link(pa: &egui::Painter, path: &[Pos2], l: &Link, hot: bool, base: Color32) {
+    let base = l.color.map(|c| Color32::from_rgb(c[0], c[1], c[2])).unwrap_or(base);
     let col = if hot { TEXT } else { base };
-    let stroke = Stroke::new(if hot { 2.0 } else { 1.5 }, col);
-    if dashed {
-        pa.extend(Shape::dashed_line(path, stroke, 8.0, 5.0));
+    let w = if l.width > 0.0 { l.width } else { 1.5 };
+    let stroke = Stroke::new(if hot { w + 0.5 } else { w }, col);
+    if l.dashed {
+        pa.extend(Shape::dashed_line(path, stroke, 8.0 + w * 2.0, 5.0 + w));
     } else {
         pa.add(Shape::line(path.to_vec(), stroke));
     }
+    let s = 7.5 + w * 1.5;
+    let head = |tip: Pos2, back: Option<&Pos2>| {
+        let back = back.copied().unwrap_or(tip - vec2(1.0, 0.0));
+        let dir = (tip - back).normalized();
+        let nn = vec2(-dir.y, dir.x);
+        pa.add(Shape::convex_polygon(vec![tip, tip - dir * s + nn * s * 0.5, tip - dir * s - nn * s * 0.5], col, Stroke::NONE));
+    };
     let n = path.len();
-    let p1 = path[n - 1];
-    let back = path.iter().rev().skip(1).find(|q| q.distance(p1) > 2.0).copied().unwrap_or(path[0]);
-    let dir = (p1 - back).normalized();
-    let nn = vec2(-dir.y, dir.x);
-    let s = 9.0;
-    pa.add(Shape::convex_polygon(vec![p1, p1 - dir * s + nn * s * 0.5, p1 - dir * s - nn * s * 0.5], col, Stroke::NONE));
+    if l.heads != 2 {
+        head(path[n - 1], path.iter().rev().skip(1).find(|q| q.distance(path[n - 1]) > 2.0));
+    }
+    if l.heads == 1 {
+        head(path[0], path.iter().skip(1).find(|q| q.distance(path[0]) > 2.0));
+    }
+}
+
+/// How an item looks once its own style is laid over its kind's defaults.
+#[derive(Clone, Copy)]
+struct Look {
+    size: f32,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    align: egui::Align,
+    text: Color32,
+    fill: Color32,
+    line: Color32,
+    line_w: f32,
+    round: f32,
+    alpha: f32,
+}
+
+fn rgba(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+/// The kind's own size, weight and alignment, before the item's style.
+fn kind_text(kind: ItemKind) -> (f32, bool, egui::Align) {
+    match kind {
+        ItemKind::Sticky => (17.0, false, egui::Align::Min),
+        ItemKind::Text => (26.0, true, egui::Align::Min),
+        ItemKind::Section => (14.0, true, egui::Align::Min),
+        _ => (16.0, false, egui::Align::Center),
+    }
+}
+
+fn look(it: &Item, light: bool) -> Look {
+    let ink = if light { Color32::from_rgb(0x1e, 0x1e, 0x22) } else { TEXT };
+    let col = clip(it.color);
+    let (size, bold, align) = kind_text(it.kind);
+    let (text, fill, line, line_w, round) = match it.kind {
+        ItemKind::Sticky => (Color32::from_rgb(28, 24, 20), sticky_fill(it.color), col, 0.0, 6.0),
+        ItemKind::Text => (ink, Color32::TRANSPARENT, col, 0.0, 6.0),
+        ItemKind::Rect | ItemKind::Ellipse => (ink, dim(col, 0.18), col, 2.0, 10.0),
+        ItemKind::Section => (
+            TEXT2,
+            if light { Color32::from_black_alpha(8) } else { Color32::from_white_alpha(4) },
+            if light { Color32::from_black_alpha(40) } else { HAIR_STRONG },
+            1.0,
+            12.0,
+        ),
+        ItemKind::Image => (ink, Color32::TRANSPARENT, col, 0.0, 6.0),
+        ItemKind::Draw => (ink, Color32::TRANSPARENT, Color32::TRANSPARENT, 0.0, 0.0),
+    };
+    Look {
+        size: if it.font > 0.0 { it.font } else { size },
+        bold: match it.weight {
+            1 => false,
+            2 => true,
+            _ => bold,
+        },
+        italic: it.italic,
+        underline: it.underline,
+        align: match it.align {
+            1 => egui::Align::Min,
+            2 => egui::Align::Center,
+            3 => egui::Align::Max,
+            _ => align,
+        },
+        text: it.text_color.map(rgba).unwrap_or(text),
+        fill: it.fill.map(rgba).unwrap_or(fill),
+        line: it.line.map(rgba).unwrap_or(line),
+        line_w: it.line_w.unwrap_or(line_w),
+        round: it.round.unwrap_or(round),
+        alpha: (1.0 - it.fade).clamp(0.0, 1.0),
+    }
+}
+
+fn crf(v: f32) -> egui::CornerRadius {
+    egui::CornerRadius::same(v.round().clamp(0.0, 255.0) as u8)
+}
+
+/// Text laid out with the item's look: size, weight, slant, underline and alignment.
+fn text_job(text: String, lk: &Look, size: f32, width: f32, color: Color32) -> egui::text::LayoutJob {
+    let font = if lk.bold { fm(size) } else { f(size) };
+    let mut job = egui::text::LayoutJob::default();
+    let underline = if lk.underline { Stroke::new((size / 14.0).max(1.0), color) } else { Stroke::NONE };
+    job.append(&text, 0.0, egui::TextFormat { font_id: font, color, italics: lk.italic, underline, ..Default::default() });
+    job.wrap.max_width = width.max(4.0);
+    job.halign = lk.align;
+    job
+}
+
+/// Where a laid-out text goes inside `inner`: its alignment picks the x, and shapes center it on y.
+fn text_pos(inner: Rect, align: egui::Align, h: f32, middle: bool) -> Pos2 {
+    let x = match align {
+        egui::Align::Min => inner.left(),
+        egui::Align::Center => inner.center().x,
+        egui::Align::Max => inner.right(),
+    };
+    pos2(x, if middle { inner.center().y - h / 2.0 } else { inner.top() })
 }
 
 /// Paint items in order. Turned items rotate around their center; images can be mirrored.
 fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item], media: &mut Media, full: Rect, editing_id: Option<u64>, animate: bool, light: bool) {
-    // ink for text and section frames: dark on light boards
-    let ink = if light { Color32::from_rgb(0x1e, 0x1e, 0x22) } else { TEXT };
     for it in order {
         let r = v.rect(it);
         let ang = if it.kind == ItemKind::Section { 0.0 } else { it.rot.to_radians() };
@@ -1679,106 +2102,142 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
         let c = r.center();
         let z = v.zoom;
         let editing = editing_id == Some(it.id);
-        let text_at = |pos: Pos2, g: std::sync::Arc<egui::Galley>, col: Color32| {
+        let lk = look(it, light);
+        let a = lk.alpha;
+        let (fill, line, text) = (lk.fill.gamma_multiply(a), lk.line.gamma_multiply(a), lk.text.gamma_multiply(a));
+        let lw = if lk.line_w > 0.0 { (lk.line_w * z).max(0.75) } else { 0.0 };
+        let round = lk.round * z;
+        let text_at = |pos: Pos2, g: std::sync::Arc<egui::Galley>| {
             if ang == 0.0 {
-                pa.galley(pos, g, col);
+                pa.galley(pos, g, Color32::WHITE);
             } else {
-                pa.add(egui::epaint::TextShape::new(rotp(c, pos, ang), g, col).with_angle(ang));
+                pa.add(egui::epaint::TextShape::new(rotp(c, pos, ang), g, Color32::WHITE).with_angle(ang));
+            }
+        };
+        // a box with the item's fill, border and corners, turned with the item
+        let boxed = |rr: Rect, fill: Color32| {
+            if ang == 0.0 {
+                pa.rect_filled(rr, crf(round), fill);
+                if lw > 0.0 {
+                    pa.rect_stroke(rr, crf(round), Stroke::new(lw, line), StrokeKind::Inside);
+                }
+            } else {
+                let pts = turned(rr.shrink(lw / 2.0), round, ang);
+                pa.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+                if lw > 0.0 {
+                    pa.add(Shape::closed_line(pts, Stroke::new(lw, line)));
+                }
             }
         };
         match it.kind {
             ItemKind::Section => {
-                pa.rect_filled(r, cr(12), if light { Color32::from_black_alpha(8) } else { Color32::from_white_alpha(4) });
-                pa.rect_stroke(r, cr(12), Stroke::new(1.0, if light { Color32::from_black_alpha(40) } else { HAIR_STRONG }), StrokeKind::Inside);
+                pa.rect_filled(r, crf(round), fill);
+                if lw > 0.0 {
+                    pa.rect_stroke(r, crf(round), Stroke::new(lw, line), StrokeKind::Inside);
+                }
                 if !editing {
-                    let g = pa.layout_no_wrap(if it.text.is_empty() { crate::i18n::tr("Section").into() } else { it.text.clone() }, fm((14.0 * z).clamp(9.0, 40.0)), TEXT2);
+                    let label = if it.text.is_empty() { crate::i18n::tr("Section").to_string() } else { it.text.clone() };
+                    let tl = Look { align: egui::Align::Min, ..lk };
+                    let g = pa.layout_job(text_job(label, &tl, (lk.size * z).clamp(9.0, 60.0), f32::INFINITY, text));
                     let tag = Rect::from_min_size(r.min + vec2(0.0, -g.size().y - 10.0), g.size() + vec2(16.0, 8.0));
-                    pa.rect_filled(tag, cr(6), RAISED);
-                    pa.galley(tag.min + vec2(8.0, 4.0), g, TEXT2);
+                    pa.rect_filled(tag, cr(6), RAISED.gamma_multiply(a));
+                    pa.galley(tag.min + vec2(8.0, 4.0), g, Color32::WHITE);
                 }
             }
             ItemKind::Sticky => {
+                let shadow = Color32::from_black_alpha(70).gamma_multiply(a * (lk.fill.a() as f32 / 255.0));
                 if ang == 0.0 {
-                    pa.rect_filled(r.translate(vec2(0.0, 4.0 * z)), cr(6), Color32::from_black_alpha(70));
-                    pa.rect_filled(r, cr(6), sticky_fill(it.color));
+                    pa.rect_filled(r.translate(vec2(0.0, 4.0 * z)), crf(round), shadow);
                 } else {
-                    let shadow: Vec<Pos2> = turned(r, 6.0 * z, ang).into_iter().map(|p| p + vec2(0.0, 4.0 * z)).collect();
-                    pa.add(Shape::convex_polygon(shadow, Color32::from_black_alpha(70), Stroke::NONE));
-                    pa.add(Shape::convex_polygon(turned(r, 6.0 * z, ang), sticky_fill(it.color), Stroke::NONE));
+                    let sh: Vec<Pos2> = turned(r, round, ang).into_iter().map(|p| p + vec2(0.0, 4.0 * z)).collect();
+                    pa.add(Shape::convex_polygon(sh, shadow, Stroke::NONE));
                 }
+                boxed(r, fill);
                 if !editing {
-                    let g = pa.layout(it.text.clone(), f((17.0 * z).max(4.0)), Color32::from_rgb(28, 24, 20), (r.width() - 32.0 * z).max(4.0));
+                    let inner = r.shrink(16.0 * z);
+                    let g = pa.layout_job(text_job(it.text.clone(), &lk, (lk.size * z).max(4.0), inner.width(), text));
+                    let pos = text_pos(inner, lk.align, g.size().y, false);
                     if ang == 0.0 {
-                        pa.with_clip_rect(r.intersect(full)).galley(r.min + vec2(16.0, 16.0) * z, g, TEXT);
+                        pa.with_clip_rect(r.intersect(full)).galley(pos, g, Color32::WHITE);
                     } else {
-                        text_at(r.min + vec2(16.0, 16.0) * z, g, TEXT);
+                        text_at(pos, g);
                     }
                 }
             }
             ItemKind::Text => {
+                if fill.a() > 0 || lw > 0.0 {
+                    boxed(r, fill);
+                }
                 if !editing {
-                    let text = if it.text.is_empty() { crate::i18n::tr("Text").to_string() } else { it.text.clone() };
-                    let g = pa.layout(text, fm((26.0 * z).max(4.0)), if it.text.is_empty() { MUTED } else { ink }, r.width().max(4.0));
-                    text_at(r.min, g, ink);
+                    let empty = it.text.is_empty();
+                    let s = if empty { crate::i18n::tr("Text").to_string() } else { it.text.clone() };
+                    let g = pa.layout_job(text_job(s, &lk, (lk.size * z).max(4.0), r.width(), if empty { MUTED.gamma_multiply(a) } else { text }));
+                    text_at(text_pos(r, lk.align, g.size().y, false), g);
                 }
             }
             ItemKind::Rect | ItemKind::Ellipse => {
-                let col = clip(it.color);
                 if it.kind == ItemKind::Rect {
-                    if ang == 0.0 {
-                        pa.rect_filled(r, cr(10), dim(col, 0.18));
-                        pa.rect_stroke(r, cr(10), Stroke::new(2.0, col), StrokeKind::Inside);
-                    } else {
-                        let pts = turned(r.shrink(1.0), 10.0 * z, ang);
-                        pa.add(Shape::convex_polygon(pts.clone(), dim(col, 0.18), Stroke::NONE));
-                        pa.add(Shape::closed_line(pts, Stroke::new(2.0, col)));
-                    }
+                    boxed(r, fill);
                 } else if ang == 0.0 {
-                    pa.add(Shape::ellipse_filled(r.center(), r.size() / 2.0, dim(col, 0.18)));
-                    pa.add(Shape::ellipse_stroke(r.center(), r.size() / 2.0, Stroke::new(2.0, col)));
+                    pa.add(Shape::ellipse_filled(r.center(), r.size() / 2.0, fill));
+                    if lw > 0.0 {
+                        pa.add(Shape::ellipse_stroke(r.center(), (r.size() - Vec2::splat(lw)) / 2.0, Stroke::new(lw, line)));
+                    }
                 } else {
                     let pts: Vec<Pos2> = (0..64)
                         .map(|i| {
-                            let a = i as f32 / 64.0 * std::f32::consts::TAU;
-                            rotp(c, c + vec2(a.cos() * r.width() / 2.0, a.sin() * r.height() / 2.0), ang)
+                            let t = i as f32 / 64.0 * std::f32::consts::TAU;
+                            rotp(c, c + vec2(t.cos() * (r.width() - lw) / 2.0, t.sin() * (r.height() - lw) / 2.0), ang)
                         })
                         .collect();
-                    pa.add(Shape::convex_polygon(pts.clone(), dim(col, 0.18), Stroke::NONE));
-                    pa.add(Shape::closed_line(pts, Stroke::new(2.0, col)));
+                    pa.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+                    if lw > 0.0 {
+                        pa.add(Shape::closed_line(pts, Stroke::new(lw, line)));
+                    }
                 }
                 if !editing && !it.text.is_empty() {
-                    let mut job = egui::text::LayoutJob::simple(it.text.clone(), f((16.0 * z).max(4.0)), ink, (r.width() - 24.0 * z).max(4.0));
-                    job.halign = egui::Align::Center;
-                    let g = pa.layout_job(job);
-                    let h = g.size().y;
-                    text_at(pos2(c.x, c.y - h / 2.0), g, ink);
+                    let inner = r.shrink(12.0 * z);
+                    let g = pa.layout_job(text_job(it.text.clone(), &lk, (lk.size * z).max(4.0), inner.width(), text));
+                    let pos = text_pos(inner, lk.align, g.size().y, true);
+                    if ang == 0.0 {
+                        pa.with_clip_rect(r.intersect(full)).galley(pos, g, Color32::WHITE);
+                    } else {
+                        text_at(pos, g);
+                    }
                 }
             }
             ItemKind::Draw => {
                 let pts = stroke_points(v, it);
                 let k = (r.width() / it.base[0].max(1.0) + r.height() / it.base[1].max(1.0)) / 2.0;
-                paint_stroke(pa, &pts, it.stroke * k, Color32::from_rgba_unmultiplied(it.ink[0], it.ink[1], it.ink[2], it.ink[3]));
+                paint_stroke(pa, &pts, it.stroke * k, Color32::from_rgba_unmultiplied(it.ink[0], it.ink[1], it.ink[2], it.ink[3]).gamma_multiply(a));
             }
             ItemKind::Image => {
+                let tint = Color32::WHITE.gamma_multiply(a);
                 if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ctx, n)) {
                     let (dst, uv) = fit_rect(r, tex.size_vec2(), true);
                     if ang == 0.0 && !it.flip_x && !it.flip_y {
-                        pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, cr(6), Color32::WHITE).with_texture(tex.id(), uv)));
+                        pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, crf(round), tint).with_texture(tex.id(), uv)));
+                        if lw > 0.0 {
+                            pa.rect_stroke(dst, crf(round), Stroke::new(lw, line), StrokeKind::Inside);
+                        }
                     } else {
                         let (u0, u1) = if it.flip_x { (uv.max.x, uv.min.x) } else { (uv.min.x, uv.max.x) };
                         let (v0, v1) = if it.flip_y { (uv.max.y, uv.min.y) } else { (uv.min.y, uv.max.y) };
                         let mut mesh = egui::Mesh::with_texture(tex.id());
                         for (p, t) in [(dst.left_top(), pos2(u0, v0)), (dst.right_top(), pos2(u1, v0)), (dst.right_bottom(), pos2(u1, v1)), (dst.left_bottom(), pos2(u0, v1))] {
-                            mesh.vertices.push(egui::epaint::Vertex { pos: rotp(c, p, ang), uv: t, color: Color32::WHITE });
+                            mesh.vertices.push(egui::epaint::Vertex { pos: rotp(c, p, ang), uv: t, color: tint });
                         }
                         mesh.add_triangle(0, 1, 2);
                         mesh.add_triangle(0, 2, 3);
                         pa.add(Shape::mesh(mesh));
+                        if lw > 0.0 {
+                            pa.add(Shape::closed_line(turned(dst, 0.0, ang), Stroke::new(lw, line)));
+                        }
                     }
                 } else if ang == 0.0 {
-                    pa.rect_filled(r, cr(6), RAISED);
+                    pa.rect_filled(r, crf(round), RAISED.gamma_multiply(a));
                 } else {
-                    pa.add(Shape::convex_polygon(turned(r, 6.0, ang), RAISED, Stroke::NONE));
+                    pa.add(Shape::convex_polygon(turned(r, round, ang), RAISED.gamma_multiply(a), Stroke::NONE));
                 }
             }
         }
@@ -1795,7 +2254,7 @@ pub fn paint_board(ui: &Ui, rect: Rect, b: &IdeaBoard, media: &mut Media, zoom: 
     draw_items(&pa, ui.ctx(), &v, &order, media, rect, None, false, b.bg.is_some_and(|c| luma(c) > 140.0));
     for l in &b.links {
         let (Some(a), Some(bb)) = (b.items.iter().find(|i| i.id == l.from), b.items.iter().find(|i| i.id == l.to)) else { continue };
-        draw_link(&pa, &link_path(v.rect(a), v.rect(bb), l.style), l.dashed, false, link_color(b));
+        draw_link(&pa, &link_path(v.rect(a), v.rect(bb), l.style), l, false, link_color(b));
     }
 }
 
