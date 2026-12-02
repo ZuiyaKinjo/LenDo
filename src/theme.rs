@@ -163,8 +163,10 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     // Ctrl+= , Ctrl+- and Ctrl+0 zoom the Design canvas, not the whole window
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    // LenDo is dark on every PC: without this, Windows light mode swaps in egui's light defaults
+    ctx.set_theme(egui::ThemePreference::Dark);
 
-    ctx.style_mut(|s| {
+    ctx.all_styles_mut(|s| {
         use egui::TextStyle::*;
         s.text_styles = [
             (Heading, f(24.0)),
@@ -230,7 +232,7 @@ fn accent_visuals(v: &mut egui::Visuals) {
 }
 
 pub fn refresh_accent(ctx: &egui::Context) {
-    ctx.style_mut(|s| accent_visuals(&mut s.visuals));
+    ctx.all_styles_mut(|s| accent_visuals(&mut s.visuals));
 }
 
 // ---------- building blocks ----------
