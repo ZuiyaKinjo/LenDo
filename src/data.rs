@@ -466,6 +466,13 @@ pub struct Item {
     pub round: Option<f32>,
     /// 0 solid to 1 invisible
     pub fade: f32,
+    /// the whole text opens this address when clicked (empty: none)
+    pub link: String,
+    /// a YouTube address: this picture item is a video that plays on the board
+    pub video: String,
+    /// fields from newer versions of LenDo, kept as they are so syncing never strips them
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -482,6 +489,8 @@ pub struct Link {
     pub width: f32,
     /// 0 a head at the end, 1 both ends, 2 none
     pub heads: u8,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

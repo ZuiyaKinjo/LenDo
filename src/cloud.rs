@@ -74,7 +74,12 @@ fn apply_board(b: &mut IdeaBoard, ents: &Ents) {
     let mut items: Vec<(u64, crate::data::Item)> = ents
         .iter()
         .filter(|(k, _)| k.starts_with("i:"))
-        .filter_map(|(_, v)| Some((v["z"].as_u64().unwrap_or(u64::MAX), serde_json::from_value(v.clone()).ok()?)))
+        .filter_map(|(_, v)| {
+            let mut it: crate::data::Item = serde_json::from_value(v.clone()).ok()?;
+            // the stacking order lives in the item's place in the list, not in the item
+            it.extra.remove("z");
+            Some((v["z"].as_u64().unwrap_or(u64::MAX), it))
+        })
         .collect();
     items.sort_by_key(|(z, it)| (*z, it.id));
     b.items = items.into_iter().map(|(_, it)| it).collect();

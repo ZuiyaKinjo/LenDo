@@ -73,11 +73,31 @@ pub struct State {
     highlighter: bool,
     /// the stroke being drawn, in board units
     stroke: Vec<Pos2>,
+    /// the link under the pointer this frame: item, address, where
+    hover_link: Option<(u64, String, Pos2)>,
+    /// the preview card for a link
+    card: Option<LinkCard>,
+    /// the video playing on the board, and whether it is shown large
+    playing: Option<u64>,
+    big: bool,
+    /// the video that was playing last frame, to tell when one starts
+    play_seen: Option<u64>,
+    /// the address being typed for an item's link
+    link_edit: Option<(u64, String)>,
+}
+
+#[derive(Clone)]
+struct LinkCard {
+    url: String,
+    item: u64,
+    at: Pos2,
+    since: f64,
+    seen: f64,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, creating: None, zoom_to: None, confirm_delete: false, picked: vec![], marquee: None, arrow: 0, menu_at: Pos2::ZERO, link_hit: None, pen_size: 4.0, pen_ink: [0xed, 0xed, 0xed, 255], highlighter: false, stroke: vec![] }
+        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, creating: None, zoom_to: None, confirm_delete: false, picked: vec![], marquee: None, arrow: 0, menu_at: Pos2::ZERO, link_hit: None, pen_size: 4.0, pen_ink: [0xed, 0xed, 0xed, 255], highlighter: false, stroke: vec![], hover_link: None, card: None, playing: None, big: false, play_seen: None, link_edit: None }
     }
 }
 
@@ -623,6 +643,12 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 st.selected = Some(id);
                 crate::overlay::notify(ui.ctx(), ph::CLIPBOARD, crate::i18n::tr("Image pasted"));
             }
+            Some(crate::clip::Pasted::Text(t)) if !t.trim().contains(char::is_whitespace) && crate::pages::library::youtube_ids(t.trim()).is_some() => {
+                let id = db.id();
+                db.boards[bi].items.push(Item { id, kind: ItemKind::Image, x: at.x - 240.0, y: at.y - 135.0, w: 480.0, h: 270.0, video: t.trim().to_string(), ..Default::default() });
+                st.select_one(Some(id));
+                crate::overlay::notify(ui.ctx(), ph::PLAY, crate::i18n::tr("Video added. Click play to watch it here"));
+            }
             Some(crate::clip::Pasted::Text(t)) => {
                 let id = db.id();
                 let (kind, w, h) = if t.chars().count() <= 160 { (ItemKind::Sticky, 200.0, 200.0) } else { (ItemKind::Text, 480.0, 48.0) };
@@ -789,6 +815,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         });
     }
 
+    st.hover_link = None;
     // interaction per item; later items win. The pen and eraser draw over everything instead.
     let mut select: Option<(u64, bool)> = None;
     let drawing_tool = matches!(st.tool, Tool::Pen | Tool::Eraser);
@@ -806,6 +833,28 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
             r
         };
         let resp = ui.interact(hit, ui.id().with(("it", it.id)), Sense::click_and_drag());
+        // links: a hand over them, a click opens the page, resting shows a preview
+        if st.tool == Tool::Select && st.editing != Some(it.id) && st.drag.is_none() {
+            if let Some(p) = resp.hover_pos() {
+                if let Some(url) = link_at(ui.painter(), it, &v, light, p) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        crate::widgets::open_target(&url);
+                    }
+                    st.hover_link = Some((it.id, url, p));
+                }
+                if !it.video.is_empty() && p.distance(r.center()) < play_radius(v.zoom) + 6.0 {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        st.playing = Some(it.id);
+                        st.big = false;
+                    }
+                }
+            }
+        }
+        if resp.double_clicked() && !it.video.is_empty() {
+            st.playing = Some(it.id);
+        }
         if resp.clicked() || resp.drag_started() {
             if st.tool == Tool::Connect {
                 if let Some(from) = st.connect_from {
@@ -869,6 +918,18 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                     st.color = c.min(5);
                 }
                 crate::menu::separator(m);
+            }
+            let first_link = if !it.link.is_empty() { Some(it.link.clone()) } else if !it.video.is_empty() { Some(it.video.clone()) } else { crate::links::find(&it.text).into_iter().next().map(|(_, u)| u) };
+            if !many {
+                if let Some(u) = first_link {
+                    if crate::menu::item(m, ph::ARROW_SQUARE_OUT, tr("Open link")) {
+                        crate::widgets::open_target(&u);
+                    }
+                }
+                if !it.video.is_empty() && crate::menu::item(m, ph::PLAY, tr("Play")) {
+                    st.playing = Some(it.id);
+                    st.big = false;
+                }
             }
             if !many && it.kind != ItemKind::Image && crate::menu::item(m, ph::PENCIL_SIMPLE, tr("Edit text")) {
                 st.select_one(Some(it.id));
@@ -1269,6 +1330,187 @@ fn tool_btn(ui: &mut Ui, st: &mut State, tool: Tool, icon: &str, tip: &str) {
     }
 }
 
+/// The preview for the link under the pointer: picture, title, description, site, and buttons.
+fn link_card(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media, full: Rect) {
+    let now = ui.input(|i| i.time);
+    if let Some((id, url, p)) = st.hover_link.clone() {
+        match &mut st.card {
+            Some(c) if c.url == url && c.item == id => c.seen = now,
+            _ => st.card = Some(LinkCard { url, item: id, at: p, since: now, seen: now }),
+        }
+    }
+    let Some(c) = st.card.clone() else { return };
+    if now - c.seen > 0.4 || st.drag.is_some() || st.editing.is_some() {
+        st.card = None;
+        return;
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    if now - c.since < 0.35 {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let pv = crate::links::preview(&ctx, &c.url);
+    let yt = crate::pages::library::youtube_ids(&c.url);
+    let below = c.at.y < full.center().y;
+    let x = c.at.x.clamp(full.left() + 12.0, full.right() - 340.0) - 16.0;
+    let (pivot, at) = if below { (Align2::LEFT_TOP, pos2(x, c.at.y + 16.0)) } else { (Align2::LEFT_BOTTOM, pos2(x, c.at.y - 16.0)) };
+    let mut play = false;
+    let shown = egui::Area::new(egui::Id::new("link-card")).order(egui::Order::Foreground).pivot(pivot).fixed_pos(at).show(&ctx, |ui| {
+        egui::Frame::NONE
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, HAIR_STRONG))
+            .corner_radius(cr(12))
+            .inner_margin(egui::Margin::same(10))
+            .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(90) })
+            .show(ui, |ui| {
+                ui.set_width(300.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(tex) = pv.image.as_ref().and_then(|p| media.texture_path(&ctx, p)) {
+                    let sz = tex.size_vec2();
+                    let h = if yt.is_some() { 300.0 * 9.0 / 16.0 } else { (300.0 * sz.y / sz.x.max(1.0)).clamp(90.0, 170.0) };
+                    let (r, resp) = ui.allocate_exact_size(vec2(300.0, h), if yt.is_some() { Sense::click() } else { Sense::hover() });
+                    let (_, uv) = fit_rect(r, sz, true);
+                    ui.painter().add(Shape::Rect(egui::epaint::RectShape::filled(r, cr(8), Color32::WHITE).with_texture(tex.id(), uv)));
+                    if yt.is_some() {
+                        play_badge(ui.painter(), r.center(), 24.0);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            play = true;
+                        }
+                    }
+                }
+                if !pv.done {
+                    ui.label(RichText::new(tr("Loading preview")).font(f(12.0)).color(MUTED));
+                }
+                if !pv.title.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&pv.title).font(fm(14.0)).color(TEXT)).wrap());
+                }
+                if !pv.desc.is_empty() {
+                    let d: String = pv.desc.chars().take(180).collect();
+                    let d = if pv.desc.chars().count() > 180 { format!("{}…", d.trim_end()) } else { d };
+                    ui.add(egui::Label::new(RichText::new(d).font(f(12.0)).color(TEXT2)).wrap());
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(ph::GLOBE_SIMPLE).font(f(12.0)).color(MUTED));
+                    ui.label(RichText::new(crate::links::site(&c.url)).font(f(12.0)).color(MUTED));
+                });
+                ui.horizontal(|ui| {
+                    if yt.is_some() && primary_button(ui, ph::PLAY, tr("Play on the board")).clicked() {
+                        play = true;
+                    }
+                    if ghost_button(ui, ph::ARROW_SQUARE_OUT, tr("Open in browser")).clicked() {
+                        crate::widgets::open_target(&c.url);
+                        st.card = None;
+                    }
+                });
+            });
+    });
+    if shown.response.rect.expand(10.0).contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO)) {
+        if let Some(cc) = st.card.as_mut() {
+            cc.seen = now;
+        }
+    }
+    if play {
+        // the video goes next to the text it came from, and starts playing there
+        let b = &mut db.boards[bi];
+        let (x, y) = b.items.iter().find(|i| i.id == c.item).map(|i| (i.x + i.w + 32.0, i.y)).unwrap_or((0.0, 0.0));
+        let id = db.id();
+        db.boards[bi].items.push(Item { id, kind: ItemKind::Image, x, y, w: 480.0, h: 270.0, video: c.url.clone(), ..Default::default() });
+        st.select_one(Some(id));
+        st.playing = Some(id);
+        st.big = false;
+        st.card = None;
+    }
+}
+
+/// A YouTube video playing on the board, over its item, or large in the middle of the screen.
+fn video(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect, nav: &mut Nav) {
+    let started = st.playing.is_some() && st.playing != st.play_seen;
+    st.play_seen = st.playing;
+    let Some(pid) = st.playing else { return };
+    // a video that starts partly off the screen: bring it into view first
+    if started {
+        if let Some(it) = db.boards[bi].items.iter().find(|i| i.id == pid).cloned() {
+            let b = &mut db.boards[bi];
+            let v = View { center: full.center(), pan: Vec2::from(b.pan), zoom: b.zoom };
+            if !full.shrink(24.0).contains_rect(v.rect(&it)) {
+                st.zoom_to = None;
+                b.zoom = b.zoom.min(full.width() * 0.8 / it.w.max(1.0)).min(full.height() * 0.75 / it.h.max(1.0));
+                b.pan = [-(it.x + it.w / 2.0), -(it.y + it.h / 2.0)];
+            }
+        }
+    }
+    let b = &db.boards[bi];
+    let Some(it) = b.items.iter().find(|i| i.id == pid && !i.video.is_empty()).cloned() else {
+        st.playing = None;
+        return;
+    };
+    let Some((vid, list)) = crate::pages::library::youtube_ids(&it.video) else {
+        st.playing = None;
+        return;
+    };
+    let v = View { center: full.center(), pan: Vec2::from(b.pan), zoom: b.zoom };
+    if ui.input(|i| i.key_pressed(Key::Escape)) {
+        if st.big {
+            st.big = false;
+        } else {
+            st.playing = None;
+            return;
+        }
+    }
+    let r = if st.big {
+        let area = full.shrink2(vec2(64.0, 80.0));
+        let w = area.width().min(area.height() * 16.0 / 9.0);
+        Rect::from_center_size(area.center() + vec2(0.0, 10.0), vec2(w, w * 9.0 / 16.0))
+    } else {
+        v.rect(&it)
+    };
+    // off the screen: stop, the picture is back
+    if !st.big && !full.shrink(2.0).contains_rect(r) {
+        st.playing = None;
+        return;
+    }
+    if st.big {
+        let back = ui.interact(full, ui.id().with("video-big-back"), Sense::click());
+        ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(190));
+        if back.clicked() {
+            st.big = false;
+        }
+    }
+    nav.player = Some((r, crate::player::youtube_url(&vid, &list)));
+    // controls above the video (below it when there is no room)
+    let at = if r.top() - 52.0 > full.top() { pos2(r.left(), r.top() - 52.0) } else { pos2(r.left(), r.bottom() + 8.0) };
+    floating(ui, Rect::from_min_size(at, vec2(10.0, 10.0)), "video-bar", |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if bar_btn(ui, ph::STOP, false, tr("Stop")) {
+            st.playing = None;
+            st.big = false;
+        }
+        if st.big {
+            if bar_btn(ui, ph::ARROWS_IN, false, tr("Back to the board")) {
+                st.big = false;
+            }
+        } else {
+            if bar_btn(ui, ph::ARROWS_OUT, false, tr("Watch large")) {
+                st.big = true;
+            }
+            for (k, icon, tip) in [(0.8f32, ph::MINUS, tr("Smaller")), (1.25, ph::PLUS, tr("Bigger"))] {
+                if bar_btn(ui, icon, false, tip) {
+                    if let Some(x) = db.boards[bi].items.iter_mut().find(|x| x.id == pid) {
+                        let (cx, cy) = (x.x + x.w / 2.0, x.y + x.h / 2.0);
+                        x.w = (x.w * k).clamp(160.0, 4000.0);
+                        x.h = x.w * 9.0 / 16.0;
+                        x.x = cx - x.w / 2.0;
+                        x.y = cy - x.h / 2.0;
+                    }
+                }
+            }
+        }
+        if bar_btn(ui, ph::ARROW_SQUARE_OUT, false, tr("Open in browser")) {
+            crate::widgets::open_target(&it.video);
+        }
+    });
+}
+
 /// A small square button in the style bar; `on` shows it pressed.
 fn bar_btn(ui: &mut Ui, icon: &str, on: bool, tip: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
@@ -1343,6 +1585,8 @@ fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
     let has_text = matches!(kind, ItemKind::Sticky | ItemKind::Text | ItemKind::Rect | ItemKind::Ellipse | ItemKind::Section);
     let mut ch: Vec<Change> = vec![];
     let mut order: Option<i8> = None;
+    let mut link_edit = st.link_edit.take().filter(|(id, _)| *id == sel);
+    let mut link_done = false;
 
     let k = crate::anim::enter(ui.ctx(), "style-bar", 0.0, crate::anim::MED);
     let at = pos2(full.center().x, full.bottom() - 86.0 + (1.0 - k) * 8.0);
@@ -1478,6 +1722,12 @@ fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
                         }
                         bar_sep(ui);
                     }
+                    if matches!(kind, ItemKind::Sticky | ItemKind::Text | ItemKind::Rect | ItemKind::Ellipse) {
+                        if bar_btn(ui, ph::LINK, !base.link.is_empty() || link_edit.is_some(), tr("Link")) {
+                            link_edit = if link_edit.is_some() { None } else { Some((sel, base.link.clone())) };
+                        }
+                        bar_sep(ui);
+                    }
                     bar_label(ui, tr("Opacity"));
                     let mut op = 1.0 - base.fade;
                     if bar_slider(ui, &mut op, 0.05..=1.0, |v| format!("{:.0}%", v * 100.0), tr("Opacity")) {
@@ -1512,14 +1762,50 @@ fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
                                 base: keep.base,
                                 stroke: keep.stroke,
                                 ink: keep.ink,
+                                link: keep.link,
+                                video: keep.video,
                                 ..Default::default()
                             };
                         }));
                     }
                 });
+                // third row: the address the text opens, like a link in a document
+                if let Some((_, addr)) = link_edit.as_mut() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(ph::LINK).font(f(15.0)).color(TEXT2));
+                        let te = ui.add(egui::TextEdit::singleline(addr).desired_width(300.0).hint_text(tr("Paste or type a web address")));
+                        if !te.has_focus() && !te.lost_focus() && ui.ctx().memory(|m| m.focused().is_none()) {
+                            te.request_focus();
+                        }
+                        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if enter || ghost_button(ui, ph::CHECK, tr("Apply")).clicked() {
+                            match crate::links::normalize(addr) {
+                                Some(u) => {
+                                    ch.push(Box::new(move |x| x.link = u.clone()));
+                                    link_done = true;
+                                }
+                                None if addr.trim().is_empty() => {
+                                    ch.push(Box::new(|x| x.link.clear()));
+                                    link_done = true;
+                                }
+                                None => crate::overlay::notify(ui.ctx(), ph::WARNING, tr("That does not look like a web address")),
+                            }
+                        }
+                        if !base.link.is_empty() {
+                            if ghost_button(ui, ph::ARROW_SQUARE_OUT, tr("Open")).clicked() {
+                                crate::widgets::open_target(&base.link);
+                            }
+                            if ghost_button(ui, ph::LINK_BREAK, tr("Remove link")).clicked() {
+                                ch.push(Box::new(|x| x.link.clear()));
+                                link_done = true;
+                            }
+                        }
+                    });
+                }
             });
     });
 
+    st.link_edit = if link_done { None } else { link_edit };
     let b = &mut db.boards[bi];
     if !ch.is_empty() {
         for x in b.items.iter_mut().filter(|x| targets.contains(&x.id)) {
@@ -1787,6 +2073,8 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
     }
 
     style_bar(ui, st, db, bi, full);
+    link_card(ui, st, db, bi, media, full);
+    video(ui, st, db, bi, full, nav);
 
     if st.tool == Tool::Connect {
         let msg = if st.connect_from.is_some() { crate::i18n::tr("Now click the item the arrow points to") } else { crate::i18n::tr("Click the item the arrow starts from") };
@@ -2067,15 +2355,93 @@ fn crf(v: f32) -> egui::CornerRadius {
     egui::CornerRadius::same(v.round().clamp(0.0, 255.0) as u8)
 }
 
-/// Text laid out with the item's look: size, weight, slant, underline and alignment.
-fn text_job(text: String, lk: &Look, size: f32, width: f32, color: Color32) -> egui::text::LayoutJob {
+/// Web addresses in an item's text, or the item's own link over all of it, and the blue they show in.
+struct Linky {
+    urls: Vec<(std::ops::Range<usize>, String)>,
+    all: bool,
+    color: Color32,
+}
+
+fn linky(it: &Item, lk: &Look, light: bool) -> Linky {
+    let all = !it.link.is_empty();
+    let urls = if all { vec![] } else { crate::links::find(&it.text) };
+    let on_light = if lk.fill.a() > 160 { luma([lk.fill.r(), lk.fill.g(), lk.fill.b()]) > 140.0 } else { light };
+    Linky { urls, all, color: if on_light { Color32::from_rgb(0x1a, 0x5f, 0xd0) } else { Color32::from_rgb(0x6c, 0xa8, 0xff) } }
+}
+
+/// Text laid out with the item's look: size, weight, slant, underline and alignment. Links are blue and underlined.
+fn text_job(text: String, lk: &Look, size: f32, width: f32, color: Color32, ly: Option<&Linky>) -> egui::text::LayoutJob {
     let font = if lk.bold { fm(size) } else { f(size) };
+    let fmt = |c: Color32, under: bool| egui::TextFormat {
+        font_id: font.clone(),
+        color: c,
+        italics: lk.italic,
+        underline: if under { Stroke::new((size / 14.0).max(1.0), c) } else { Stroke::NONE },
+        ..Default::default()
+    };
     let mut job = egui::text::LayoutJob::default();
-    let underline = if lk.underline { Stroke::new((size / 14.0).max(1.0), color) } else { Stroke::NONE };
-    job.append(&text, 0.0, egui::TextFormat { font_id: font, color, italics: lk.italic, underline, ..Default::default() });
+    let lc = ly.map(|l| l.color.gamma_multiply(color.a() as f32 / 255.0)).unwrap_or(color);
+    match ly {
+        Some(l) if l.all => job.append(&text, 0.0, fmt(lc, true)),
+        Some(l) if !l.urls.is_empty() => {
+            let chars: Vec<char> = text.chars().collect();
+            let mut at = 0;
+            for (rg, _) in &l.urls {
+                if rg.start > at {
+                    job.append(&chars[at..rg.start].iter().collect::<String>(), 0.0, fmt(color, lk.underline));
+                }
+                job.append(&chars[rg.clone()].iter().collect::<String>(), 0.0, fmt(lc, true));
+                at = rg.end;
+            }
+            if at < chars.len() {
+                job.append(&chars[at..].iter().collect::<String>(), 0.0, fmt(color, lk.underline));
+            }
+        }
+        _ => job.append(&text, 0.0, fmt(color, lk.underline)),
+    }
     job.wrap.max_width = width.max(4.0);
     job.halign = lk.align;
     job
+}
+
+/// The address under the pointer in an item's text, if any.
+fn link_at(pa: &egui::Painter, it: &Item, v: &View, light: bool, p: Pos2) -> Option<String> {
+    if !matches!(it.kind, ItemKind::Sticky | ItemKind::Text | ItemKind::Rect | ItemKind::Ellipse) || it.text.is_empty() || it.rot != 0.0 {
+        return None;
+    }
+    let lk = look(it, light);
+    let ly = linky(it, &lk, light);
+    if ly.urls.is_empty() && !ly.all {
+        return None;
+    }
+    let z = v.zoom;
+    let r = v.rect(it);
+    let (inner, middle) = match it.kind {
+        ItemKind::Sticky => (r.shrink(16.0 * z), false),
+        ItemKind::Text => (r, false),
+        _ => (r.shrink(12.0 * z), true),
+    };
+    let g = pa.layout_job(text_job(it.text.clone(), &lk, (lk.size * z).max(4.0), inner.width(), lk.text, Some(&ly)));
+    let pos = text_pos(inner, lk.align, g.size().y, middle);
+    let local = p - pos;
+    if !g.rows.iter().any(|row| row.rect.expand(2.0).contains(local.to_pos2())) {
+        return None;
+    }
+    if ly.all {
+        return Some(it.link.clone());
+    }
+    let idx = g.cursor_from_pos(local).ccursor.index;
+    ly.urls.iter().find(|(rg, _)| (rg.start <= idx && idx < rg.end) || (idx == rg.end && idx > rg.start)).map(|(_, u)| u.clone())
+}
+
+fn play_radius(z: f32) -> f32 {
+    (26.0 * z).clamp(14.0, 40.0)
+}
+
+fn play_badge(pa: &egui::Painter, c: Pos2, rad: f32) {
+    pa.circle_filled(c, rad, Color32::from_black_alpha(170));
+    let t = rad * 0.42;
+    pa.add(Shape::convex_polygon(vec![c + vec2(-t * 0.7, -t), c + vec2(t * 1.1, 0.0), c + vec2(-t * 0.7, t)], Color32::WHITE, Stroke::NONE));
 }
 
 /// Where a laid-out text goes inside `inner`: its alignment picks the x, and shapes center it on y.
@@ -2138,7 +2504,7 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
                 if !editing {
                     let label = if it.text.is_empty() { crate::i18n::tr("Section").to_string() } else { it.text.clone() };
                     let tl = Look { align: egui::Align::Min, ..lk };
-                    let g = pa.layout_job(text_job(label, &tl, (lk.size * z).clamp(9.0, 60.0), f32::INFINITY, text));
+                    let g = pa.layout_job(text_job(label, &tl, (lk.size * z).clamp(9.0, 60.0), f32::INFINITY, text, None));
                     let tag = Rect::from_min_size(r.min + vec2(0.0, -g.size().y - 10.0), g.size() + vec2(16.0, 8.0));
                     pa.rect_filled(tag, cr(6), RAISED.gamma_multiply(a));
                     pa.galley(tag.min + vec2(8.0, 4.0), g, Color32::WHITE);
@@ -2155,7 +2521,7 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
                 boxed(r, fill);
                 if !editing {
                     let inner = r.shrink(16.0 * z);
-                    let g = pa.layout_job(text_job(it.text.clone(), &lk, (lk.size * z).max(4.0), inner.width(), text));
+                    let g = pa.layout_job(text_job(it.text.clone(), &lk, (lk.size * z).max(4.0), inner.width(), text, Some(&linky(it, &lk, light))));
                     let pos = text_pos(inner, lk.align, g.size().y, false);
                     if ang == 0.0 {
                         pa.with_clip_rect(r.intersect(full)).galley(pos, g, Color32::WHITE);
@@ -2171,7 +2537,7 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
                 if !editing {
                     let empty = it.text.is_empty();
                     let s = if empty { crate::i18n::tr("Text").to_string() } else { it.text.clone() };
-                    let g = pa.layout_job(text_job(s, &lk, (lk.size * z).max(4.0), r.width(), if empty { MUTED.gamma_multiply(a) } else { text }));
+                    let g = pa.layout_job(text_job(s, &lk, (lk.size * z).max(4.0), r.width(), if empty { MUTED.gamma_multiply(a) } else { text }, (!empty).then(|| linky(it, &lk, light)).as_ref()));
                     text_at(text_pos(r, lk.align, g.size().y, false), g);
                 }
             }
@@ -2197,7 +2563,7 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
                 }
                 if !editing && !it.text.is_empty() {
                     let inner = r.shrink(12.0 * z);
-                    let g = pa.layout_job(text_job(it.text.clone(), &lk, (lk.size * z).max(4.0), inner.width(), text));
+                    let g = pa.layout_job(text_job(it.text.clone(), &lk, (lk.size * z).max(4.0), inner.width(), text, Some(&linky(it, &lk, light))));
                     let pos = text_pos(inner, lk.align, g.size().y, true);
                     if ang == 0.0 {
                         pa.with_clip_rect(r.intersect(full)).galley(pos, g, Color32::WHITE);
@@ -2210,6 +2576,30 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
                 let pts = stroke_points(v, it);
                 let k = (r.width() / it.base[0].max(1.0) + r.height() / it.base[1].max(1.0)) / 2.0;
                 paint_stroke(pa, &pts, it.stroke * k, Color32::from_rgba_unmultiplied(it.ink[0], it.ink[1], it.ink[2], it.ink[3]).gamma_multiply(a));
+            }
+            ItemKind::Image if !it.video.is_empty() => {
+                // a YouTube video: its picture with a play button; it plays on top when started
+                let tint = Color32::WHITE.gamma_multiply(a);
+                match crate::links::youtube_thumb(ctx, &it.video).and_then(|p| media.texture_path(ctx, &p)) {
+                    Some(tex) => {
+                        let (_, uv) = fit_rect(r, tex.size_vec2(), true);
+                        pa.add(Shape::Rect(egui::epaint::RectShape::filled(r, crf(round), tint).with_texture(tex.id(), uv)));
+                    }
+                    None => {
+                        pa.rect_filled(r, crf(round), Color32::from_rgb(20, 20, 22).gamma_multiply(a));
+                    }
+                }
+                if lw > 0.0 {
+                    pa.rect_stroke(r, crf(round), Stroke::new(lw, line), StrokeKind::Inside);
+                }
+                let title = crate::links::preview(ctx, &it.video).title;
+                if !title.is_empty() && r.height() > 90.0 {
+                    let band = Rect::from_min_max(pos2(r.left(), r.bottom() - (30.0 * z).clamp(22.0, 44.0)), r.right_bottom());
+                    pa.rect_filled(band, egui::CornerRadius { nw: 0, ne: 0, sw: crf(round).sw, se: crf(round).se }, Color32::from_black_alpha(150));
+                    let g = pa.layout_no_wrap(title, f((13.0 * z).clamp(10.0, 18.0)), Color32::WHITE);
+                    pa.with_clip_rect(band.shrink2(vec2(10.0, 0.0))).galley(pos2(band.left() + 10.0, band.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                }
+                play_badge(pa, c, play_radius(z));
             }
             ItemKind::Image => {
                 let tint = Color32::WHITE.gamma_multiply(a);

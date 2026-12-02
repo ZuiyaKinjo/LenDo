@@ -2,7 +2,7 @@
 name = "lendo"
 description = "Workflow app for MV and PV editors"
 authors = ["Zuiya Kinjo"]
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 
 [dependencies]

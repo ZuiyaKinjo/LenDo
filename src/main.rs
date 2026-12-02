@@ -13,6 +13,7 @@ mod media;
 mod menu;
 mod overlay;
 mod player;
+mod links;
 mod refs;
 mod pages;
 mod theme;
@@ -1187,7 +1188,7 @@ impl eframe::App for App {
             self.backdrop.glassify(ctx, &theme);
         }
         refs::show(ctx, &mut self.db, &mut self.media, self.story.now(), &mut nav);
-        self.player.show(frame, nav.player.take().filter(|_| self.page == Page::Library));
+        self.player.show(frame, nav.player.take().filter(|_| matches!(self.page, Page::Library | Page::Idea)));
         if let Some(e) = self.player.error.take() {
             self.error = Some(i18n::fmt(i18n::tr("Could not start the player: {}"), &[&e]));
         }
