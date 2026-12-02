@@ -7,6 +7,7 @@ use crate::i18n::{fmt, tr};
 use crate::pages::gallery::{self, Action, Card, Gallery, Template, back_button};
 use crate::media::{Media, fit_rect};
 use crate::theme::*;
+use crate::pages::gallery::{share_button, with_share};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui_phosphor::regular as ph;
 
@@ -95,7 +96,7 @@ pub fn new_deck(db: &mut Db, name: &str, project: Option<u64>) -> u64 {
     let sub = db.project(project).map(|p| format!("{} · {}", p.kind.label(), db.client_name(p.client_id))).unwrap_or_else(|| crate::i18n::tr("Subtitle").into());
     let title = name.split(" — ").next().unwrap_or(name).to_string();
     let s = title_slide(db, &title, &sub);
-    db.decks.push(Deck { id, name: name.into(), project_id: project, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts() });
+    db.decks.push(Deck { id, name: name.into(), project_id: project, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None });
     id
 }
 
@@ -133,13 +134,13 @@ fn template_deck(db: &mut Db, key: &str) -> u64 {
                     s.elements.push(Element { id: i3, kind: ElKind::Line, x: 120.0, y: y + 104.0, w: 1680.0, h: 2.0, fill: [60, 60, 64, 255], ..Default::default() });
                 }
             }
-            db.decks.push(Deck { id, name: name.into(), project_id: None, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts() });
+            db.decks.push(Deck { id, name: name.into(), project_id: None, slides: vec![s], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None });
             id
         }
         _ => {
             let id = db.id();
             let sid = db.id();
-            db.decks.push(Deck { id, name: tr("Untitled design").into(), project_id: None, slides: vec![Slide { id: sid, ..Default::default() }], created: crate::data::now_ts(), updated: crate::data::now_ts() });
+            db.decks.push(Deck { id, name: tr("Untitled design").into(), project_id: None, slides: vec![Slide { id: sid, ..Default::default() }], created: crate::data::now_ts(), updated: crate::data::now_ts(), cloud: None });
             id
         }
     };
@@ -150,7 +151,7 @@ fn gallery_view(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media) {
     let cards: Vec<Card> = db
         .decks
         .iter()
-        .map(|d| Card { id: d.id, title: d.name.clone(), project: d.project_id, updated: d.updated, meta: fmt(tr("{} slides"), &[&d.slides.len()]) })
+        .map(|d| Card { id: d.id, title: d.name.clone(), project: d.project_id, updated: d.updated, meta: with_share(fmt(tr("{} slides"), &[&d.slides.len()]), d.cloud.as_ref()) })
         .collect();
     let templates = [
         Template { key: "blank", label: crate::i18n::tr("Blank"), icon: ph::PLUS, color: TEXT2 },
@@ -356,6 +357,14 @@ fn top_bar(ui: &mut Ui, st: &mut State, db: &mut Db, nav: &mut Nav) {
                 }
                 if let (Some(at), Some(id)) = (crate::refs::popout_button(ui), st.current) {
                     nav.pop_ref = Some((crate::refs::DECK, id, at));
+                }
+                if let Some(di) = deck_idx(st, db) {
+                    if share_button(ui, db.decks[di].cloud.as_ref()).clicked() {
+                        nav.share = Some((crate::cloud::DECK, db.decks[di].id));
+                    }
+                    if let Some(doc) = db.decks[di].cloud.as_ref().map(|c| c.doc.clone()) {
+                        crate::live::faces(ui, &doc);
+                    }
                 }
                 ui.add_space(8.0);
                 let strip_tip = if st.hide_strip { crate::i18n::tr("Show slides") } else { crate::i18n::tr("Hide slides") };
@@ -944,6 +953,23 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
         } else {
             st.editing = None;
         }
+    }
+
+    // live cursors on this slide
+    if let Some(doc) = db.decks[di].cloud.as_ref().map(|c| c.doc.clone()) {
+        let hover = ui.ctx().input(|i| i.pointer.hover_pos()).filter(|p| stage.contains(*p) && !ui.ctx().is_pointer_over_area());
+        crate::live::here(&doc, hover.map(|p| {
+            let q = pointer_slide(p);
+            (q.x, q.y)
+        }), st.slide as i64);
+        for p in crate::live::peers(&doc).into_iter().filter(|p| p.inside && p.slide == st.slide as i64) {
+            let target = pos2(rect.left() + p.x * s, rect.top() + p.y * s);
+            let at = crate::anim::pos(ui.ctx(), egui::Id::new(("peer-cursor", p.id.as_str())), target, 0.1);
+            if stage.contains(at) {
+                crate::live::draw_cursor(ui.painter(), at, &p.name, crate::live::color_of(&p.id));
+            }
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     }
 
     // zoom control, bottom right of the stage

@@ -35,6 +35,11 @@ impl Media {
         files.iter().filter_map(|p| self.import(p)).collect()
     }
 
+    /// Drop a cached result so the file is read again, e.g. after it was downloaded.
+    pub fn forget(&mut self, name: &str) {
+        self.cache.remove(name);
+    }
+
     pub fn texture(&mut self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
         if let Some(t) = self.cache.get(name) {
             return t.clone();

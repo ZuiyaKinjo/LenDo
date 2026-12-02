@@ -377,6 +377,22 @@ pub struct Deck {
     pub slides: Vec<Slide>,
     pub created: i64,
     pub updated: i64,
+    /// set while this deck is shared online
+    pub cloud: Option<CloudRef>,
+}
+
+/// A board or deck that lives online too, shared by email.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct CloudRef {
+    /// the shared document's id on the server
+    pub doc: String,
+    /// "owner", "edit" or "view"
+    pub role: String,
+    /// who shared it, for "Shared by ..."
+    pub owner_name: String,
+    /// how many people besides the owner
+    pub members: usize,
 }
 
 // ---------- idea board ----------
@@ -436,10 +452,12 @@ pub struct IdeaBoard {
     pub bg: Option<[u8; 3]>,
     /// 0 dots, 1 lines, 2 nothing
     pub grid: u8,
+    /// set while this board is shared online
+    pub cloud: Option<CloudRef>,
 }
 impl Default for IdeaBoard {
     fn default() -> Self {
-        Self { id: 0, name: "New board".into(), project_id: None, items: vec![], links: vec![], pan: [0.0, 0.0], zoom: 1.0, created: now_ts(), updated: now_ts(), bg: None, grid: 0 }
+        Self { id: 0, name: "New board".into(), project_id: None, items: vec![], links: vec![], pan: [0.0, 0.0], zoom: 1.0, created: now_ts(), updated: now_ts(), bg: None, grid: 0, cloud: None }
     }
 }
 
@@ -692,8 +710,16 @@ pub struct Db {
 }
 
 impl Db {
+    /// A new id. Ids come from the clock plus a per-run salt, so two people adding items to the
+    /// same shared board never pick the same one. They stay under 2^53 so web pages hold them exactly.
     pub fn id(&mut self) -> u64 {
-        self.next_id += 1;
+        static SALT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let salt = *SALT.get_or_init(|| {
+            let n = chrono::Utc::now().timestamp_subsec_nanos() as u64;
+            (n ^ (std::process::id() as u64).wrapping_mul(2654435761)) & 0x3ff
+        });
+        let ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        self.next_id = (self.next_id + 1).max((ms << 10) | salt);
         self.next_id
     }
 
@@ -997,7 +1023,7 @@ impl Db {
 
         // a deck
         let did = db.id();
-        let mut deck = Deck { id: did, name: "Starlit Letter — pitch".into(), project_id: Some(pids[0]), slides: vec![], created: now_ts() - 6 * 86_400, updated: now_ts() - 2 * 86_400 };
+        let mut deck = Deck { id: did, name: "Starlit Letter — pitch".into(), project_id: Some(pids[0]), slides: vec![], created: now_ts() - 6 * 86_400, updated: now_ts() - 2 * 86_400, cloud: None };
         let s1 = db.id();
         let e1 = db.id();
         let e2 = db.id();

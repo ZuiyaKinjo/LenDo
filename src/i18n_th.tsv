@@ -665,3 +665,34 @@ Change picture	เปลี่ยนรูป
 Save	บันทึก
 Saving	กำลังบันทึก
 Clients and colleagues see your name and picture on shared boards and designs.	ลูกค้าและเพื่อนร่วมงานจะเห็นชื่อและรูปของคุณบนบอร์ดและงานออกแบบที่แชร์
+Sharing: {}	การแชร์: {}
+{} shared “{}” with you	{} แชร์ “{}” กับคุณ
+“{}” is no longer shared. Your copy stays here.	“{}” ไม่ได้แชร์แล้ว สำเนาของคุณยังอยู่ที่นี่
+Shared with {}	แชร์กับ {} แล้ว
+Access changed	เปลี่ยนสิทธิ์แล้ว
+{} no longer has access	{} ไม่มีสิทธิ์เข้าถึงแล้ว
+Stopped sharing. Your copy stays here.	หยุดแชร์แล้ว สำเนาของคุณยังอยู่ที่นี่
+You left. Your copy stays here.	ออกจากการแชร์แล้ว สำเนาของคุณยังอยู่ที่นี่
+Share “{}”	แชร์ “{}”
+People you add can open it in LenDo after signing in with that email.	คนที่คุณเพิ่มจะเปิดได้ใน LenDo หลังเข้าสู่ระบบด้วยอีเมลนั้น
+Can view	ดูได้
+Can edit	แก้ไขได้
+Invite	เชิญ
+LenDo doesn't email them yet, so let them know you shared it.	LenDo ยังไม่ส่งอีเมลแจ้ง ช่วยบอกเขาด้วยว่าคุณแชร์แล้ว
+People with access	คนที่มีสิทธิ์เข้าถึง
+{} (you)	{} (คุณ)
+Owner	เจ้าของ
+Remove access	ยกเลิกสิทธิ์
+Click again to stop sharing	คลิกอีกครั้งเพื่อหยุดแชร์
+Stop sharing	หยุดแชร์
+Click again to leave	คลิกอีกครั้งเพื่อออก
+Leave	ออกจากการแชร์
+Stopping removes the online copy for everyone. Your copy stays here.	การหยุดแชร์จะลบสำเนาออนไลน์ของทุกคน สำเนาของคุณยังอยู่ที่นี่
+Leaving keeps a copy here that no longer updates.	ถ้าออก สำเนาที่นี่จะยังอยู่แต่ไม่อัปเดตอีก
+View only	ดูอย่างเดียว
+Shared by {}	แชร์โดย {}
+Shared · {}	แชร์ · {}
+Share	แชร์
+Share with people by email	แชร์กับคนอื่นทางอีเมล
+Could not share: {}	แชร์ไม่สำเร็จ: {}
+Here now: {}	อยู่ที่นี่ตอนนี้: {}

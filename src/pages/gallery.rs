@@ -258,3 +258,25 @@ pub fn back_button(ui: &mut Ui, label: &'static str) -> bool {
     let text = format!("{}  {}", ph::CARET_LEFT, tr(label));
     ui.add(egui::Button::new(RichText::new(text).color(TEXT2)).frame(false)).clicked()
 }
+
+/// "Share" in an editor's top bar. Shows who it is shared with once it is shared.
+pub fn share_button(ui: &mut Ui, cloud: Option<&crate::data::CloudRef>) -> egui::Response {
+    let label = match cloud {
+        Some(c) if c.role == "view" => format!("{}  {}", ph::EYE, tr("View only")),
+        Some(c) if c.role != "owner" => format!("{}  {}", ph::USERS, fmt(tr("Shared by {}"), &[&c.owner_name])),
+        Some(c) => format!("{}  {}", ph::USERS, fmt(tr("Shared · {}"), &[&(c.members + 1)])),
+        None => format!("{}  {}", ph::USER_PLUS, tr("Share")),
+    };
+    let on = cloud.is_some();
+    let b = egui::Button::new(RichText::new(label).font(f(13.0)).color(if on { TEXT } else { TEXT2 })).fill(if on { RAISED_HI } else { RAISED });
+    ui.add(b).on_hover_text(tr("Share with people by email"))
+}
+
+/// Card meta with who it is shared with.
+pub fn with_share(meta: String, cloud: Option<&crate::data::CloudRef>) -> String {
+    match cloud {
+        Some(c) if c.role != "owner" => format!("{meta} · {}", fmt(tr("Shared by {}"), &[&c.owner_name])),
+        Some(c) => format!("{meta} · {}", fmt(tr("Shared with {}"), &[&c.members])),
+        None => meta,
+    }
+}

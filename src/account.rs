@@ -158,6 +158,9 @@ impl Account {
     pub fn email(&self) -> String {
         self.with(|i| i.saved.session.as_ref().map(|s| s.email.clone()).unwrap_or_default())
     }
+    pub fn user_id(&self) -> String {
+        self.with(|i| i.saved.session.as_ref().map(|s| s.user_id.clone()).unwrap_or_default())
+    }
     pub fn name(&self) -> String {
         self.with(|i| i.saved.profile.as_ref().map(|p| p.display_name.clone()).unwrap_or_default())
     }

@@ -5,6 +5,8 @@ mod anim;
 mod audio;
 mod backdrop;
 mod clip;
+mod live;
+mod cloud;
 mod data;
 mod i18n;
 mod media;
@@ -85,6 +87,8 @@ pub struct Nav {
     pub open_client: Option<u64>,
     /// open a reference window: kind, document, where on screen
     pub pop_ref: Option<(u8, u64, Option<egui::Pos2>)>,
+    /// open the share window for a board ("board") or deck ("deck")
+    pub share: Option<(&'static str, u64)>,
 }
 
 struct App {
@@ -120,6 +124,9 @@ struct App {
     backdrop: backdrop::Backdrop,
     logo: Option<egui::TextureHandle>,
     account: account::Account,
+    cloud: cloud::Cloud,
+    /// last sync problem shown, so it is not repeated every second
+    cloud_error_shown: Option<String>,
     /// sign-in screen drafts
     signin_email: String,
     signin_code: String,
@@ -163,6 +170,8 @@ impl App {
             snap_hash: 0,
             backdrop: Default::default(),
             account: account::Account::load(&cc.egui_ctx),
+            cloud: Default::default(),
+            cloud_error_shown: None,
             signin_email: String::new(),
             signin_code: String::new(),
             signin_name: String::new(),
@@ -379,6 +388,152 @@ impl App {
                 account.sign_out();
             }
         });
+    }
+
+    /// Share a board or deck by email: who has access, invite, change roles, stop sharing.
+    fn share_window(&mut self, ctx: &egui::Context) {
+        let Some(dlg) = self.cloud.dialog.as_ref() else { return };
+        let (kind, local) = (dlg.kind, dlg.local);
+        let (name, cref) = match kind {
+            cloud::BOARD => match self.db.boards.iter().find(|b| b.id == local) {
+                Some(b) => (b.name.clone(), b.cloud.clone()),
+                None => {
+                    self.cloud.dialog = None;
+                    return;
+                }
+            },
+            _ => match self.db.decks.iter().find(|d| d.id == local) {
+                Some(d) => (d.name.clone(), d.cloud.clone()),
+                None => {
+                    self.cloud.dialog = None;
+                    return;
+                }
+            },
+        };
+        let is_owner = cref.as_ref().is_none_or(|c| c.role == "owner");
+        let my_email = self.account.email();
+        let mut close = false;
+        let mut invite = false;
+        let mut set_role: Option<(String, String)> = None;
+        let mut remove: Option<String> = None;
+        let mut stop = false;
+        let modal = egui::Modal::new(egui::Id::new("share-window")).frame(egui::Frame::popup(&ctx.style()).inner_margin(Margin::same(24)).corner_radius(cr(14))).show(ctx, |ui| {
+            ui.set_width(460.0);
+            let Some(dlg) = self.cloud.dialog.as_mut() else { return };
+            ui.label(RichText::new(i18n::fmt(i18n::tr("Share “{}”"), &[&name])).font(f(20.0)).color(TEXT));
+            ui.label(RichText::new(i18n::tr("People you add can open it in LenDo after signing in with that email.")).font(f(13.0)).color(TEXT2));
+            ui.add_space(16.0);
+            if is_owner {
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut dlg.email).hint_text("colleague@email.com").desired_width(250.0).margin(vec2(10.0, 7.0)));
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        invite = true;
+                    }
+                    egui::ComboBox::from_id_salt("share-role").width(100.0).selected_text(if dlg.role == "view" { i18n::tr("Can view") } else { i18n::tr("Can edit") }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut dlg.role, "edit".to_string(), i18n::tr("Can edit"));
+                        ui.selectable_value(&mut dlg.role, "view".to_string(), i18n::tr("Can view"));
+                    });
+                    let ok = dlg.email.contains('@') && !dlg.loading;
+                    if ui.add_enabled(ok, egui::Button::new(RichText::new(i18n::tr("Invite")).color(BG_DEEP)).fill(TEXT)).clicked() {
+                        invite = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new(i18n::tr("LenDo doesn't email them yet, so let them know you shared it.")).font(f(12.0)).color(MUTED));
+                if let Some(e) = &dlg.error {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(i18n::fmt(i18n::tr("Could not share: {}"), &[e])).font(f(12.0)).color(NEG));
+                }
+                ui.add_space(12.0);
+            }
+            if cref.is_some() || !dlg.people.is_empty() {
+                ui.label(RichText::new(i18n::tr("People with access")).font(fm(13.0)).color(TEXT2));
+                ui.add_space(4.0);
+                for p in dlg.people.clone() {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(32.0, 36.0), Sense::hover());
+                        let shown = if p.display_name.is_empty() { p.email.clone() } else { p.display_name.clone() };
+                        avatar(ui.painter(), r.center(), 14.0, None, &shown);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let me = p.email.eq_ignore_ascii_case(&my_email);
+                            ui.label(RichText::new(if me { i18n::fmt(i18n::tr("{} (you)"), &[&shown]) } else { shown.clone() }).font(f(13.0)).color(TEXT));
+                            if !p.display_name.is_empty() {
+                                ui.label(RichText::new(&p.email).font(f(11.0)).color(MUTED));
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if p.role == "owner" {
+                                ui.label(RichText::new(i18n::tr("Owner")).font(f(12.0)).color(MUTED));
+                            } else if is_owner {
+                                if icon_button(ui, ph::X, i18n::tr("Remove access")).clicked() {
+                                    remove = Some(p.email.clone());
+                                }
+                                let mut role = p.role.clone();
+                                egui::ComboBox::from_id_salt(("role", p.email.clone())).width(90.0).selected_text(if role == "view" { i18n::tr("Can view") } else { i18n::tr("Can edit") }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut role, "edit".to_string(), i18n::tr("Can edit"));
+                                    ui.selectable_value(&mut role, "view".to_string(), i18n::tr("Can view"));
+                                });
+                                if role != p.role {
+                                    set_role = Some((p.email.clone(), role));
+                                }
+                            } else {
+                                ui.label(RichText::new(if p.role == "view" { i18n::tr("Can view") } else { i18n::tr("Can edit") }).font(f(12.0)).color(MUTED));
+                            }
+                        });
+                    });
+                }
+                if dlg.loading {
+                    ui.add(egui::Spinner::new().size(14.0));
+                }
+            }
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if cref.is_some() {
+                    let label = if is_owner {
+                        if dlg.confirm_stop { i18n::tr("Click again to stop sharing") } else { i18n::tr("Stop sharing") }
+                    } else if dlg.confirm_stop {
+                        i18n::tr("Click again to leave")
+                    } else {
+                        i18n::tr("Leave")
+                    };
+                    let col = if dlg.confirm_stop { NEG } else { TEXT2 };
+                    if ui.add(egui::Button::new(RichText::new(label).color(col)).frame(false)).clicked() {
+                        if dlg.confirm_stop {
+                            stop = true;
+                        } else {
+                            dlg.confirm_stop = true;
+                        }
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(i18n::tr("Done")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if cref.is_some() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(if is_owner { i18n::tr("Stopping removes the online copy for everyone. Your copy stays here.") } else { i18n::tr("Leaving keeps a copy here that no longer updates.") }).font(f(11.0)).color(MUTED));
+            }
+        });
+        if modal.should_close() {
+            close = true;
+        }
+        if invite {
+            self.cloud.invite(ctx, &self.db);
+        }
+        if let (Some((email, role)), Some(c)) = (set_role, cref.as_ref()) {
+            self.cloud.set_role(ctx, &c.doc, &email, &role);
+        }
+        if let (Some(email), Some(c)) = (remove, cref.as_ref()) {
+            self.cloud.remove_person(ctx, &c.doc, &email);
+        }
+        if stop {
+            self.cloud.stop(ctx, &mut self.db, kind, local, &my_email);
+        } else if close {
+            self.cloud.dialog = None;
+        }
     }
 
     /// Full-window sign-in: email, then a 6-digit code, then a display name the first time.
@@ -628,7 +783,18 @@ impl App {
         let timer = self.db.timer;
         let logs = self.db.time_logs.clone();
         let next = self.db.next_id;
+        let clouds: Vec<(u64, Option<data::CloudRef>)> = self.db.boards.iter().map(|b| (b.id, b.cloud.clone())).chain(self.db.decks.iter().map(|d| (d.id, d.cloud.clone()))).collect();
         let old = std::mem::replace(&mut self.db, to);
+        for b in self.db.boards.iter_mut() {
+            if let Some((_, c)) = clouds.iter().find(|(id, _)| *id == b.id) {
+                b.cloud = c.clone();
+            }
+        }
+        for d in self.db.decks.iter_mut() {
+            if let Some((_, c)) = clouds.iter().find(|(id, _)| *id == d.id) {
+                d.cloud = c.clone();
+            }
+        }
         self.db.settings = settings;
         self.db.timer = timer;
         self.db.time_logs = logs;
@@ -694,9 +860,11 @@ fn content_hash(db: &Db) -> u64 {
     }
     for x in d.decks.iter_mut() {
         x.updated = 0;
+        x.cloud = None;
     }
     for b in d.boards.iter_mut() {
         b.updated = 0;
+        b.cloud = None;
         b.pan = [0.0, 0.0];
         b.zoom = 0.0;
     }
@@ -753,6 +921,19 @@ impl eframe::App for App {
             let closing = ctx.input(|i| i.viewport().close_requested());
             self.save(closing);
             return;
+        }
+        cloud::set_current(&self.account);
+        live::set_me(&self.account);
+        live::sweep();
+        self.cloud.tick(ctx, &mut self.db, &mut self.media, &self.account);
+        if let Some(n) = self.cloud.notice.take() {
+            overlay::notify(ctx, ph::USERS, n);
+        }
+        if self.cloud.error != self.cloud_error_shown {
+            if let Some(e) = &self.cloud.error {
+                overlay::notify(ctx, ph::WARNING, i18n::fmt(i18n::tr("Sharing: {}"), &[e]));
+            }
+            self.cloud_error_shown = self.cloud.error.clone();
         }
         let presenting = self.page == Page::Design && self.design.presenting();
         let theme = self.db.settings.theme.clone();
@@ -818,6 +999,10 @@ impl eframe::App for App {
             self.backdrop.glassify(ctx, &theme);
         }
         refs::show(ctx, &mut self.db, &mut self.media, self.story.now(), &mut nav);
+        if let Some((kind, local)) = nav.share.take() {
+            self.cloud.open_dialog(ctx, kind, local, &self.db);
+        }
+        self.share_window(ctx);
         if let Some((kind, doc, at)) = nav.pop_ref.take() {
             refs::open(ctx, &mut self.db, kind, doc, at);
         }

@@ -8,6 +8,7 @@ use crate::i18n::{fmt, tr};
 use crate::pages::gallery::{self, Action, Card, Gallery, Template, back_button};
 use crate::media::{Media, fit_rect};
 use crate::theme::*;
+use crate::pages::gallery::{share_button, with_share};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use egui_phosphor::regular as ph;
 
@@ -223,7 +224,7 @@ fn gallery_view(ui: &mut Ui, st: &mut State, db: &mut Db, media: &mut Media) {
     let cards: Vec<Card> = db
         .boards
         .iter()
-        .map(|b| Card { id: b.id, title: b.name.clone(), project: b.project_id, updated: b.updated, meta: fmt(tr("{} items"), &[&b.items.len()]) })
+        .map(|b| Card { id: b.id, title: b.name.clone(), project: b.project_id, updated: b.updated, meta: with_share(fmt(tr("{} items"), &[&b.items.len()]), b.cloud.as_ref()) })
         .collect();
     let templates = [
         Template { key: "blank", label: crate::i18n::tr("Blank"), icon: ph::PLUS, color: TEXT2 },
@@ -1096,6 +1097,23 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     if st.tool != Tool::Select && bg.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
+
+    // live cursors: send mine, draw everyone else's
+    if let Some(doc) = db.boards[bi].cloud.as_ref().map(|c| c.doc.clone()) {
+        let hover = ui.ctx().input(|i| i.pointer.hover_pos()).filter(|p| full.contains(*p) && !ui.ctx().is_pointer_over_area());
+        crate::live::here(&doc, hover.map(|p| {
+            let w = v.to_world(p);
+            (w.x, w.y)
+        }), -1);
+        for p in crate::live::peers(&doc).into_iter().filter(|p| p.inside) {
+            let target = v.to_screen(pos2(p.x, p.y));
+            let at = crate::anim::pos(ui.ctx(), egui::Id::new(("peer-cursor", p.id.as_str())), target, 0.1);
+            if full.contains(at) {
+                crate::live::draw_cursor(&pa, at, &p.name, crate::live::color_of(&p.id));
+            }
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
 }
 
 fn floating(ui: &mut Ui, rect: Rect, id: &str, add: impl FnOnce(&mut Ui)) {
@@ -1146,6 +1164,12 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
         });
         if let Some(at) = crate::refs::popout_button(ui) {
             nav.pop_ref = Some((crate::refs::BOARD, db.boards[bi].id, at));
+        }
+        if share_button(ui, db.boards[bi].cloud.as_ref()).clicked() {
+            nav.share = Some((crate::cloud::BOARD, db.boards[bi].id));
+        }
+        if let Some(doc) = db.boards[bi].cloud.as_ref().map(|c| c.doc.clone()) {
+            crate::live::faces(ui, &doc);
         }
         if icon_button(ui, ph::PLUS, crate::i18n::tr("New board")).clicked() {
             let id = db.id();
