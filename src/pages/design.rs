@@ -853,37 +853,20 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
             let dx = cur.x - d.start.x;
             let dy = cur.y - d.start.y;
             let [ox, oy, ow, oh] = d.orig;
+            // what things snap to: the slide, its safe margins, and every other element; Alt moves freely
+            let snap_on = !db.settings.no_snap && !ui.ctx().input(|i| i.modifiers.alt);
+            let mut others: Vec<Rect> = vec![Rect::from_min_size(pos2(0.0, 0.0), vec2(SW, SH)), Rect::from_min_max(pos2(120.0, 96.0), pos2(SW - 120.0, SH - 96.0))];
+            others.extend(db.decks[di].slides[st.slide].elements.iter().filter(|e| e.id != d.el).map(|e| Rect::from_min_size(pos2(e.x, e.y), vec2(e.w, e.h))));
+            let mut guides: Vec<[Pos2; 2]> = vec![];
             if let Some(e) = db.decks[di].slides[st.slide].elements.iter_mut().find(|e| e.id == d.el) {
                 match d.handle {
                     Handle::Move => {
-                        let mut nx = ox + dx;
-                        let mut ny = oy + dy;
-                        // snap centers and edges to the slide center and margins
-                        let tol = 8.0 / s;
-                        let mut guides_x = vec![];
-                        let mut guides_y = vec![];
-                        for (target, off) in [(SW / 2.0, ow / 2.0), (120.0, 0.0), (SW - 120.0, ow)] {
-                            if (nx + off - target).abs() < tol {
-                                nx = target - off;
-                                guides_x.push(target);
-                            }
-                        }
-                        for (target, off) in [(SH / 2.0, oh / 2.0), (96.0, 0.0), (SH - 96.0, oh)] {
-                            if (ny + off - target).abs() < tol {
-                                ny = target - off;
-                                guides_y.push(target);
-                            }
-                        }
-                        e.x = nx.round();
-                        e.y = ny.round();
-                        for gx in guides_x {
-                            let x = rect.left() + gx * s;
-                            ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, accent()));
-                        }
-                        for gy in guides_y {
-                            let y = rect.top() + gy * s;
-                            ui.painter().line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, accent()));
-                        }
+                        // line up with the slide (edges, center, safe margins) and the other elements
+                        let r = Rect::from_min_size(pos2(ox + dx, oy + dy), vec2(ow, oh));
+                        let snapped = if snap_on { crate::snap::moving(r, &others, 8.0 / s) } else { crate::snap::Snapped { shift: egui::Vec2::ZERO, guides: vec![] } };
+                        e.x = (r.left() + snapped.shift.x).round();
+                        e.y = (r.top() + snapped.shift.y).round();
+                        guides = snapped.guides;
                     }
                     Handle::Corner(k) => {
                         let (mut x0, mut y0, mut x1, mut y1) = (ox, oy, ox + ow, oy + oh);
@@ -916,13 +899,24 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, di: usize, media: &mut Media
                                 w = h * a;
                             }
                         }
-                        e.w = w.round();
-                        e.h = h.round();
-                        e.x = if k == 0 || k == 2 { (ox + ow - w).round() } else { ox };
-                        e.y = if k == 0 || k == 1 { (oy + oh - h).round() } else { oy };
+                        let right = k == 1 || k == 3;
+                        let bottom = k == 2 || k == 3;
+                        let mut r = Rect::from_min_size(pos2(if right { ox } else { ox + ow - w }, if bottom { oy } else { oy + oh - h }), vec2(w, h));
+                        if snap_on {
+                            let (r2, g) = crate::snap::resizing(r, &others, 8.0 / s, right, bottom, keep);
+                            if r2.width() >= 8.0 && r2.height() >= 4.0 {
+                                r = r2;
+                                guides = g;
+                            }
+                        }
+                        e.w = r.width().round();
+                        e.h = r.height().round();
+                        e.x = r.left().round();
+                        e.y = r.top().round();
                     }
                 }
             }
+            crate::snap::draw(ui.painter(), &guides, |q| pos2(rect.left() + q.x * s, rect.top() + q.y * s));
         }
     }
 

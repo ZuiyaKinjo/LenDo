@@ -14,6 +14,7 @@ mod menu;
 mod overlay;
 mod player;
 mod links;
+mod snap;
 mod refs;
 mod pages;
 mod theme;

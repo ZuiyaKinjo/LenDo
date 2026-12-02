@@ -123,7 +123,7 @@ fn set_timeout(ws: &mut Sock, d: Duration) {
 /// The connection thread: join the document's channel, send my pointer, collect everyone else's.
 /// It reconnects after a drop and ends when the document is closed.
 fn run(doc: String, me: (String, String, String, String, String), rx: Receiver<Value>, peers: Arc<Mutex<HashMap<String, Peer>>>) {
-    let (url, key, token, my_id, my_name) = me;
+    let (url, key, mut token, my_id, my_name) = me;
     let topic = format!("realtime:lendo-doc-{doc}");
     let ws_url = format!("{}/realtime/v1/websocket?apikey={}&vsn=1.0.0", url.replacen("https://", "wss://", 1), key);
     let mut reference = 0u64;
@@ -131,7 +131,22 @@ fn run(doc: String, me: (String, String, String, String, String), rx: Receiver<V
         reference += 1;
         reference.to_string()
     };
+    let mut first = true;
     'connect: loop {
+        if !first {
+            // a dropped or refused channel: wait a moment, then rejoin
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(100));
+                if matches!(rx.try_recv(), Err(TryRecvError::Disconnected)) {
+                    return;
+                }
+            }
+        }
+        first = false;
+        // sign-in tokens renew about once an hour: always join with the newest one
+        if let Some(m) = self::me() {
+            token = m.2;
+        }
         let Ok((mut ws, _)) = tungstenite::connect(ws_url.as_str()) else {
             // offline or blocked: try again shortly unless the document was closed
             for _ in 0..50 {
@@ -176,6 +191,14 @@ fn run(doc: String, me: (String, String, String, String, String), rx: Receiver<V
             }
             if last_beat.elapsed() > Duration::from_secs(25) {
                 last_beat = Instant::now();
+                // hand the server the renewed token, or it closes the channel when the old one runs out
+                if let Some(m) = self::me().filter(|m| m.2 != token) {
+                    token = m.2;
+                    let t = json!({ "topic": topic, "event": "access_token", "payload": { "access_token": token }, "ref": next_ref() });
+                    if ws.send(Message::text(t.to_string())).is_err() {
+                        continue 'connect;
+                    }
+                }
                 let beat = json!({ "topic": "phoenix", "event": "heartbeat", "payload": {}, "ref": next_ref() });
                 if ws.send(Message::text(beat.to_string())).is_err() {
                     continue 'connect;
@@ -184,6 +207,12 @@ fn run(doc: String, me: (String, String, String, String, String), rx: Receiver<V
             match ws.read() {
                 Ok(Message::Text(t)) => {
                     let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                    // the server closed or refused our channel (an expired token, a restart): join again
+                    let refused = v["event"] == "phx_reply" && v["payload"]["status"] == "error";
+                    if v["topic"] == topic && (v["event"] == "phx_close" || v["event"] == "phx_error" || refused || v["event"] == "system" && v["payload"]["status"] == "error") {
+                        let _ = ws.close(None);
+                        continue 'connect;
+                    }
                     if v["event"] == "broadcast" {
                         let p = &v["payload"]["payload"];
                         let id = p["id"].as_str().unwrap_or("").to_string();

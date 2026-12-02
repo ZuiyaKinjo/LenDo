@@ -84,6 +84,23 @@ pub struct State {
     play_seen: Option<u64>,
     /// the address being typed for an item's link
     link_edit: Option<(u64, String)>,
+    /// snap guides showing while an item is moved or resized, in board units
+    guides: Vec<[Pos2; 2]>,
+    /// the picture being cropped
+    crop: Option<CropEdit>,
+    /// a picture asked to be cropped from a menu or the style bar
+    crop_ask: Option<u64>,
+}
+
+/// Cropping a picture: the whole picture and the part that is kept, both in board units.
+#[derive(Clone)]
+struct CropEdit {
+    id: u64,
+    full: Rect,
+    cut: Rect,
+    /// what is being dragged (0 the picture, 1 to 8 the cut's handles, 9 to 12 the picture's
+    /// corners), where it started, and both rects at that moment
+    grab: Option<(u8, Pos2, Rect, Rect)>,
 }
 
 #[derive(Clone)]
@@ -97,7 +114,7 @@ struct LinkCard {
 
 impl Default for State {
     fn default() -> Self {
-        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, creating: None, zoom_to: None, confirm_delete: false, picked: vec![], marquee: None, arrow: 0, menu_at: Pos2::ZERO, link_hit: None, pen_size: 4.0, pen_ink: [0xed, 0xed, 0xed, 255], highlighter: false, stroke: vec![], hover_link: None, card: None, playing: None, big: false, play_seen: None, link_edit: None }
+        Self { gallery: Gallery::default(), current: None, tool: Tool::Select, color: 2, selected: None, editing: None, drag: None, connect_from: None, copied: None, creating: None, zoom_to: None, confirm_delete: false, picked: vec![], marquee: None, arrow: 0, menu_at: Pos2::ZERO, link_hit: None, pen_size: 4.0, pen_ink: [0xed, 0xed, 0xed, 255], highlighter: false, stroke: vec![], hover_link: None, card: None, playing: None, big: false, play_seen: None, link_edit: None, guides: vec![], crop: None, crop_ask: None }
     }
 }
 
@@ -354,7 +371,7 @@ fn mini_map(ui: &mut Ui, r: Rect, b: &IdeaBoard, media: &mut Media) {
             }
             ItemKind::Image => {
                 if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) {
-                    let (dst, uv) = fit_rect(ir, tex.size_vec2(), true);
+                    let (dst, uv) = image_uv(it, ir, tex.size_vec2());
                     pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, cr(2), Color32::WHITE).with_texture(tex.id(), uv)));
                 } else {
                     pa.rect_filled(ir, cr(2), RAISED);
@@ -445,7 +462,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         if middle_down && hover.is_some_and(|p| full.contains(p)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
-        if bg.drag_started_by(egui::PointerButton::Primary) && st.tool == Tool::Select && !space {
+        if bg.drag_started_by(egui::PointerButton::Primary) && st.tool == Tool::Select && !space && st.crop.is_none() {
             if let Some(p) = bg.interact_pointer_pos() {
                 let v = View { center: full.center(), pan: Vec2::from(b.pan), zoom: b.zoom };
                 st.marquee = Some(v.to_world(p));
@@ -818,7 +835,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     st.hover_link = None;
     // interaction per item; later items win. The pen and eraser draw over everything instead.
     let mut select: Option<(u64, bool)> = None;
-    let drawing_tool = matches!(st.tool, Tool::Pen | Tool::Eraser);
+    let drawing_tool = matches!(st.tool, Tool::Pen | Tool::Eraser) || st.crop.is_some();
     for it in order.iter().filter(|_| !drawing_tool) {
         let r = v.rect(it);
         if !r.intersects(full) {
@@ -877,6 +894,10 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
         }
         if resp.double_clicked() && it.kind != ItemKind::Image {
             st.editing = Some(it.id);
+        }
+        // double-clicking a picture crops it
+        if resp.double_clicked() && it.kind == ItemKind::Image && it.video.is_empty() && st.tool == Tool::Select {
+            st.crop_ask = Some(it.id);
         }
         if resp.drag_started() && st.tool == Tool::Select && st.editing != Some(it.id) {
             if let Some(p) = resp.interact_pointer_pos() {
@@ -966,6 +987,9 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                 turn(m, db, ph::ARROW_COUNTER_CLOCKWISE, tr("Rotate 90° left"), &|x| x.rot = (x.rot - 90.0).rem_euclid(360.0));
                 if it.rot != 0.0 {
                     turn(m, db, ph::ARROW_UP, tr("Straighten"), &|x| x.rot = 0.0);
+                }
+                if it.kind == ItemKind::Image && it.video.is_empty() && !many && crate::menu::item(m, ph::CROP, tr("Crop")) {
+                    st.crop_ask = Some(it.id);
                 }
                 if it.kind == ItemKind::Image {
                     turn(m, db, ph::FLIP_HORIZONTAL, tr("Flip horizontal"), &|x| x.flip_x = !x.flip_x);
@@ -1134,7 +1158,27 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
             st.drag = None;
         } else if let Some(p) = p {
             let w = v.to_world(p);
-            let delta = w - d.start;
+            let mut delta = w - d.start;
+            // snapping: Alt turns it off for the moment
+            let snap_on = !db.settings.no_snap && !ui.ctx().input(|i| i.modifiers.alt);
+            let tol = 6.0 / v.zoom;
+            let moving: Vec<u64> = d.items.iter().map(|m| m.0).collect();
+            let seen = Rect::from_min_max(v.to_world(full.min), v.to_world(full.max)).expand(200.0 / v.zoom);
+            let others: Vec<Rect> = if snap_on && d.kind != DragKind::Rotate {
+                db.boards[bi].items.iter().filter(|o| !moving.contains(&o.id) && o.kind != ItemKind::Draw).map(bounds).filter(|r| r.intersects(seen)).collect()
+            } else {
+                vec![]
+            };
+            st.guides.clear();
+            if d.kind == DragKind::Move && !others.is_empty() {
+                let bx = d.items.iter().fold(Rect::NOTHING, |acc, (id, [x, y, ww, hh])| {
+                    let rot = db.boards[bi].items.iter().find(|i| i.id == *id).map(|i| i.rot).unwrap_or(0.0);
+                    acc.union(bounds_of(pos2(x + delta.x, y + delta.y), vec2(*ww, *hh), rot))
+                });
+                let s = crate::snap::moving(bx, &others, tol);
+                delta += s.shift;
+                st.guides = s.guides;
+            }
             let b = &mut db.boards[bi];
             for (id, [x, y, ww, hh]) in &d.items {
                 if let Some(it) = b.items.iter_mut().find(|i| i.id == *id) {
@@ -1162,12 +1206,21 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
                             let delta = vec2(delta.x * ang.cos() + delta.y * ang.sin(), -delta.x * ang.sin() + delta.y * ang.cos());
                             let mut nw = (ww + delta.x).max(40.0);
                             let mut nh = (hh + delta.y).max(24.0);
-                            if (it.kind == ItemKind::Image || it.kind == ItemKind::Sticky) != shift {
+                            let keep = (it.kind == ItemKind::Image || it.kind == ItemKind::Sticky) != shift;
+                            if keep {
                                 let a = ww / hh;
                                 if nw / nh > a {
                                     nh = nw / a;
                                 } else {
                                     nw = nh * a;
+                                }
+                            }
+                            if ang == 0.0 && !others.is_empty() {
+                                let (r2, g) = crate::snap::resizing(Rect::from_min_size(pos2(*x, *y), vec2(nw, nh)), &others, tol, true, true, keep);
+                                if r2.width() >= 40.0 && r2.height() >= 24.0 {
+                                    nw = r2.width();
+                                    nh = r2.height();
+                                    st.guides = g;
                                 }
                             }
                             let c0 = pos2(x + ww / 2.0, y + hh / 2.0);
@@ -1183,6 +1236,20 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
             }
         }
     }
+
+    if st.drag.is_some() {
+        crate::snap::draw(&pa, &st.guides, |p| v.to_screen(p));
+    } else {
+        st.guides.clear();
+    }
+
+    // cropping a picture
+    if let Some(id) = st.crop_ask.take() {
+        if let Some(it) = db.boards[bi].items.iter().find(|i| i.id == id).cloned() {
+            start_crop(st, &it, media, ui.ctx());
+        }
+    }
+    crop_ui(ui, st, db, bi, media, &v, &pa, full);
 
     // inline editing
     if let Some(eid) = st.editing {
@@ -1226,7 +1293,7 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
     }
 
     // keys
-    if !ui.ctx().wants_keyboard_input() {
+    if !ui.ctx().wants_keyboard_input() && st.crop.is_none() {
         let (del, esc, dup, all) = ui.ctx().input(|i| (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace), i.key_pressed(Key::Escape), i.modifiers.command && i.key_pressed(Key::D), i.modifiers.command && i.key_pressed(Key::A)));
         if all {
             st.picked = db.boards[bi].items.iter().map(|i| i.id).collect();
@@ -1298,6 +1365,254 @@ fn canvas(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media
             }
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The box an item covers on the board, turned items included.
+fn bounds(it: &Item) -> Rect {
+    bounds_of(pos2(it.x, it.y), vec2(it.w, it.h), it.rot)
+}
+
+fn bounds_of(at: Pos2, size: Vec2, rot: f32) -> Rect {
+    let r = Rect::from_min_size(at, size);
+    if rot == 0.0 { r } else { Rect::from_points(&turned(r, 0.0, rot.to_radians())) }
+}
+
+/// The part of the picture an image item shows (texture coordinates), and where it is drawn.
+fn image_uv(it: &Item, r: Rect, tex: Vec2) -> (Rect, Rect) {
+    match it.crop {
+        Some(c) if c[2] > c[0] && c[3] > c[1] => (r, Rect::from_min_max(pos2(c[0], c[1]), pos2(c[2], c[3]))),
+        _ => fit_rect(r, tex, true),
+    }
+}
+
+/// Texture coordinates as they appear on a flipped picture (and back again).
+fn mirror(uv: Rect, fx: bool, fy: bool) -> Rect {
+    let (x0, x1) = if fx { (1.0 - uv.max.x, 1.0 - uv.min.x) } else { (uv.min.x, uv.max.x) };
+    let (y0, y1) = if fy { (1.0 - uv.max.y, 1.0 - uv.min.y) } else { (uv.min.y, uv.max.y) };
+    Rect::from_min_max(pos2(x0, y0), pos2(x1, y1))
+}
+
+/// A whole-picture texture rect drawn flipped when the item is.
+fn flipped_uv(uv: Rect, fx: bool, fy: bool) -> Rect {
+    let (x0, x1) = if fx { (uv.max.x, uv.min.x) } else { (uv.min.x, uv.max.x) };
+    let (y0, y1) = if fy { (uv.max.y, uv.min.y) } else { (uv.min.y, uv.max.y) };
+    Rect { min: pos2(x0, y0), max: pos2(x1, y1) }
+}
+
+fn start_crop(st: &mut State, it: &Item, media: &mut Media, ctx: &egui::Context) {
+    if it.kind != ItemKind::Image || !it.video.is_empty() {
+        return;
+    }
+    let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ctx, n)) else { return };
+    let r = Rect::from_min_size(pos2(it.x, it.y), vec2(it.w, it.h));
+    let (_, uv) = image_uv(it, r, tex.size_vec2());
+    // where the whole picture would be, as it is seen (flips included)
+    let d = mirror(uv, it.flip_x, it.flip_y);
+    let fw = r.width() / d.width().max(0.001);
+    let fh = r.height() / d.height().max(0.001);
+    let full = Rect::from_min_size(pos2(r.left() - d.min.x * fw, r.top() - d.min.y * fh), vec2(fw, fh));
+    st.crop = Some(CropEdit { id: it.id, full, cut: r, grab: None });
+    st.select_one(Some(it.id));
+    st.editing = None;
+    st.drag = None;
+}
+
+/// Keep the crop, or drop it, and leave crop mode.
+fn finish_crop(st: &mut State, db: &mut Db, bi: usize, keep: bool) {
+    let Some(ce) = st.crop.take() else { return };
+    if !keep {
+        return;
+    }
+    let Some(it) = db.boards[bi].items.iter_mut().find(|i| i.id == ce.id) else { return };
+    let fs = ce.full.size();
+    let d = Rect::from_min_max(((ce.cut.min - ce.full.min) / fs).to_pos2(), ((ce.cut.max - ce.full.min) / fs).to_pos2());
+    let uv = mirror(d, it.flip_x, it.flip_y);
+    let c = [uv.min.x.clamp(0.0, 1.0), uv.min.y.clamp(0.0, 1.0), uv.max.x.clamp(0.0, 1.0), uv.max.y.clamp(0.0, 1.0)];
+    // turned pictures keep turning around the new center
+    let before = Rect::from_min_size(pos2(it.x, it.y), vec2(it.w, it.h));
+    it.x = ce.cut.left();
+    it.y = ce.cut.top();
+    it.w = ce.cut.width();
+    it.h = ce.cut.height();
+    it.crop = Some(c);
+    if it.rot != 0.0 {
+        let c0 = before.center();
+        let moved = rotp(c0, ce.cut.center(), it.rot.to_radians());
+        it.x = moved.x - it.w / 2.0;
+        it.y = moved.y - it.h / 2.0;
+    }
+}
+
+/// Crop mode, like in Canva: the whole picture shows faintly, the kept part clearly. Drag the
+/// handles to change what is kept, drag the picture to move it under the frame, drag the
+/// picture's round corners to scale it. Enter or a click outside keeps it, Esc cancels.
+#[allow(clippy::too_many_arguments)]
+fn crop_ui(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Media, v: &View, pa: &egui::Painter, full: Rect) {
+    let Some(mut ce) = st.crop.clone() else { return };
+    let Some(it) = db.boards[bi].items.iter().find(|i| i.id == ce.id).cloned() else {
+        st.crop = None;
+        return;
+    };
+    let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ui.ctx(), n)) else {
+        st.crop = None;
+        return;
+    };
+    // turned pictures are cropped straight, then turned back
+    let fs = Rect::from_min_max(v.to_screen(ce.full.min), v.to_screen(ce.full.max));
+    let cs = Rect::from_min_max(v.to_screen(ce.cut.min), v.to_screen(ce.cut.max));
+    let whole = flipped_uv(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), it.flip_x, it.flip_y);
+    let d = Rect::from_min_max(((ce.cut.min - ce.full.min) / ce.full.size()).to_pos2(), ((ce.cut.max - ce.full.min) / ce.full.size()).to_pos2());
+    let shown = flipped_uv(mirror(d, it.flip_x, it.flip_y), it.flip_x, it.flip_y);
+    pa.rect_filled(full, 0.0, Color32::from_black_alpha(120));
+    pa.add(Shape::Rect(egui::epaint::RectShape::filled(fs, 0.0, Color32::from_gray(90)).with_texture(tex.id(), whole)));
+    pa.add(Shape::Rect(egui::epaint::RectShape::filled(cs, 0.0, Color32::WHITE).with_texture(tex.id(), shown)));
+    // thirds, to help framing
+    let thin = Stroke::new(1.0, Color32::from_white_alpha(70));
+    for k in [1.0 / 3.0, 2.0 / 3.0] {
+        let x = cs.left() + cs.width() * k;
+        let y = cs.top() + cs.height() * k;
+        pa.line_segment([pos2(x, cs.top()), pos2(x, cs.bottom())], thin);
+        pa.line_segment([pos2(cs.left(), y), pos2(cs.right(), y)], thin);
+    }
+    pa.rect_stroke(fs, 0.0, Stroke::new(1.0, Color32::from_white_alpha(60)), StrokeKind::Outside);
+    pa.rect_stroke(cs, 0.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
+
+    let id = ui.id().with(("crop", ce.id));
+    let mut grabs: Vec<(u8, egui::Response)> = vec![];
+    let body = ui.interact(fs, id.with("body"), Sense::click_and_drag());
+    if body.hovered() || body.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+    }
+    grabs.push((0, body));
+    let dark = Stroke::new(1.0, Color32::from_black_alpha(150));
+    for (k, p) in [fs.left_top(), fs.right_top(), fs.left_bottom(), fs.right_bottom()].into_iter().enumerate() {
+        let resp = ui.interact(Rect::from_center_size(p, vec2(18.0, 18.0)), id.with(("pic", k)), Sense::drag());
+        pa.circle(p, 6.0, Color32::WHITE, dark);
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(if k == 0 || k == 3 { egui::CursorIcon::ResizeNwSe } else { egui::CursorIcon::ResizeNeSw });
+            resp.clone().on_hover_text(tr("Drag to scale the picture"));
+        }
+        grabs.push((9 + k as u8, resp));
+    }
+    let handles = [
+        (cs.left_top(), vec2(12.0, 12.0), egui::CursorIcon::ResizeNwSe),
+        (cs.right_top(), vec2(12.0, 12.0), egui::CursorIcon::ResizeNeSw),
+        (cs.left_bottom(), vec2(12.0, 12.0), egui::CursorIcon::ResizeNeSw),
+        (cs.right_bottom(), vec2(12.0, 12.0), egui::CursorIcon::ResizeNwSe),
+        (cs.center_top(), vec2(24.0, 6.0), egui::CursorIcon::ResizeVertical),
+        (cs.center_bottom(), vec2(24.0, 6.0), egui::CursorIcon::ResizeVertical),
+        (cs.left_center(), vec2(6.0, 24.0), egui::CursorIcon::ResizeHorizontal),
+        (cs.right_center(), vec2(6.0, 24.0), egui::CursorIcon::ResizeHorizontal),
+    ];
+    for (k, (p, size, icon)) in handles.into_iter().enumerate() {
+        let hr = Rect::from_center_size(p, size);
+        let resp = ui.interact(hr.expand(5.0), id.with(("cut", k)), Sense::drag());
+        pa.rect(hr, cr(3), Color32::WHITE, dark, StrokeKind::Outside);
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(icon);
+        }
+        grabs.push((1 + k as u8, resp));
+    }
+    let mut clicked_inside = false;
+    for (k, resp) in &grabs {
+        clicked_inside |= resp.clicked() || resp.drag_started() || resp.dragged();
+        if resp.drag_started() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                ce.grab = Some((*k, v.to_world(p), ce.full, ce.cut));
+            }
+        }
+    }
+
+    let (down, pointer, pressed) = ui.ctx().input(|i| (i.pointer.primary_down(), i.pointer.interact_pos(), i.pointer.primary_pressed()));
+    if let Some((k, start, full0, cut0)) = ce.grab {
+        if !down {
+            ce.grab = None;
+        } else if let Some(p) = pointer {
+            let d = v.to_world(p) - start;
+            let min = 16.0 / v.zoom;
+            match k {
+                0 => {
+                    // the picture moves under the frame, never leaving part of it empty
+                    let mut f = full0.translate(d);
+                    let dx = (cut0.min.x - f.min.x).min(0.0) + (cut0.max.x - f.max.x).max(0.0);
+                    let dy = (cut0.min.y - f.min.y).min(0.0) + (cut0.max.y - f.max.y).max(0.0);
+                    f = f.translate(vec2(dx, dy));
+                    ce.full = f;
+                }
+                1..=8 => {
+                    let (l, r, t, b) = match k {
+                        1 => (true, false, true, false),
+                        2 => (false, true, true, false),
+                        3 => (true, false, false, true),
+                        4 => (false, true, false, true),
+                        5 => (false, false, true, false),
+                        6 => (false, false, false, true),
+                        7 => (true, false, false, false),
+                        _ => (false, true, false, false),
+                    };
+                    let mut c = cut0;
+                    if l {
+                        c.min.x = (cut0.min.x + d.x).clamp(full0.min.x, cut0.max.x - min);
+                    }
+                    if r {
+                        c.max.x = (cut0.max.x + d.x).clamp(cut0.min.x + min, full0.max.x);
+                    }
+                    if t {
+                        c.min.y = (cut0.min.y + d.y).clamp(full0.min.y, cut0.max.y - min);
+                    }
+                    if b {
+                        c.max.y = (cut0.max.y + d.y).clamp(cut0.min.y + min, full0.max.y);
+                    }
+                    ce.cut = c;
+                }
+                _ => {
+                    // scale the picture from the opposite corner; it always covers the frame
+                    let corners = [full0.left_top(), full0.right_top(), full0.left_bottom(), full0.right_bottom()];
+                    let i = (k - 9) as usize;
+                    let corner = corners[i];
+                    let anchor = corners[3 - i];
+                    let diag = corner - anchor;
+                    let len = diag.length().max(0.001);
+                    let mut s = ((corner + d - anchor).dot(diag / len) / len).max(0.05);
+                    let need_x = if diag.x > 0.0 { (cut0.max.x - anchor.x) / diag.x } else { (anchor.x - cut0.min.x) / -diag.x };
+                    let need_y = if diag.y > 0.0 { (cut0.max.y - anchor.y) / diag.y } else { (anchor.y - cut0.min.y) / -diag.y };
+                    s = s.max(need_x).max(need_y);
+                    ce.full = Rect::from_two_pos(anchor, anchor + diag * s);
+                }
+            }
+        }
+    }
+
+    // Done / Reset / Cancel, above the frame
+    let mut done: Option<bool> = None;
+    let bar = Rect::from_min_size(pos2(cs.center().x - 130.0, (cs.top().min(fs.top()) - 58.0).max(full.top() + 8.0)), vec2(260.0, 44.0));
+    floating(ui, bar, "idea-crop-bar", |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if primary_button(ui, ph::CHECK, tr("Done")).clicked() {
+            done = Some(true);
+        }
+        if ui.button(tr("Reset")).on_hover_text(tr("Show the whole picture again")).clicked() {
+            ce.cut = ce.full;
+        }
+        if ui.button(tr("Cancel")).clicked() {
+            done = Some(false);
+        }
+    });
+    let (enter, esc) = ui.ctx().input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+    if enter {
+        done = Some(true);
+    }
+    if esc {
+        done = Some(false);
+    }
+    // a press anywhere else on the board keeps the crop
+    if pressed && !clicked_inside && ce.grab.is_none() && pointer.is_some_and(|p| full.contains(p) && !fs.expand(10.0).contains(p)) && !ui.ctx().is_pointer_over_area() {
+        done = Some(true);
+    }
+    st.crop = Some(ce);
+    if let Some(keep) = done {
+        finish_crop(st, db, bi, keep);
     }
 }
 
@@ -1573,7 +1888,7 @@ type Change = Box<dyn Fn(&mut Item)>;
 
 /// Style for what is selected: colors, text, borders, corners, see-through and stacking order.
 fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
-    if st.tool != Tool::Select || st.drag.is_some() {
+    if st.tool != Tool::Select || st.drag.is_some() || st.crop.is_some() {
         return;
     }
     let Some(sel) = st.selected else { return };
@@ -1587,6 +1902,7 @@ fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
     let mut order: Option<i8> = None;
     let mut link_edit = st.link_edit.take().filter(|(id, _)| *id == sel);
     let mut link_done = false;
+    let mut crop_now = false;
 
     let k = crate::anim::enter(ui.ctx(), "style-bar", 0.0, crate::anim::MED);
     let at = pos2(full.center().x, full.bottom() - 86.0 + (1.0 - k) * 8.0);
@@ -1631,7 +1947,22 @@ fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
                                 ch.push(Box::new(move |x| x.fill = Some(c)));
                             }
                         }
-                        ItemKind::Image => {}
+                        ItemKind::Image => {
+                            if base.video.is_empty() && targets.len() == 1 && bar_btn(ui, ph::CROP, false, tr("Crop (or double-click the picture)")) {
+                                crop_now = true;
+                            }
+                            if base.crop.is_some() && targets.len() == 1 && bar_btn(ui, ph::ARROWS_OUT_SIMPLE, false, tr("Show the whole picture")) {
+                                ch.push(Box::new(|x| {
+                                    // back to the picture's own shape, same width
+                                    if let Some(c) = x.crop.take() {
+                                        let k = (c[2] - c[0]).max(0.001) / (c[3] - c[1]).max(0.001);
+                                        let a = x.w / x.h.max(0.001) / k;
+                                        x.h = x.w / a;
+                                    }
+                                }));
+                            }
+                            bar_sep(ui);
+                        }
                         _ => {
                             // the board colors pick the item's color; fill and border follow it
                             let cur = if kind == ItemKind::Section { Color32::TRANSPARENT } else { clip(base.color) };
@@ -1806,6 +2137,9 @@ fn style_bar(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, full: Rect) {
     });
 
     st.link_edit = if link_done { None } else { link_edit };
+    if crop_now {
+        st.crop_ask = Some(sel);
+    }
     let b = &mut db.boards[bi];
     if !ch.is_empty() {
         for x in b.items.iter_mut().filter(|x| targets.contains(&x.id)) {
@@ -1960,6 +2294,19 @@ fn overlay(ui: &mut Ui, st: &mut State, db: &mut Db, bi: usize, media: &mut Medi
                 db.boards[bi].items.push(Item { id, kind: ItemKind::Image, x: at.x - 180.0 + k as f32 * 40.0, y: at.y - 120.0 + k as f32 * 40.0, w: size.x * s, h: size.y * s, image: Some(name), ..Default::default() });
                 st.selected = Some(id);
             }
+        }
+        // snapping on or off
+        let snap = !db.settings.no_snap;
+        let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+        if snap {
+            ui.painter().rect_filled(r, cr(8), RAISED_HI);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(r, cr(8), RAISED);
+        }
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, ph::MAGNET, f(18.0), if snap { TEXT } else { TEXT2 });
+        let tip = if snap { tr("Snapping is on: items line up with each other. Hold Alt to move freely") } else { tr("Snapping is off") };
+        if resp.on_hover_text(tip).clicked() {
+            db.settings.no_snap = snap;
         }
         ui.add_space(8.0);
         let (sep, _) = ui.allocate_exact_size(vec2(1.0, 24.0), Sense::hover());
@@ -2604,7 +2951,7 @@ fn draw_items(pa: &egui::Painter, ctx: &egui::Context, v: &View, order: &[&Item]
             ItemKind::Image => {
                 let tint = Color32::WHITE.gamma_multiply(a);
                 if let Some(tex) = it.image.as_ref().and_then(|n| media.texture(ctx, n)) {
-                    let (dst, uv) = fit_rect(r, tex.size_vec2(), true);
+                    let (dst, uv) = image_uv(it, r, tex.size_vec2());
                     if ang == 0.0 && !it.flip_x && !it.flip_y {
                         pa.add(Shape::Rect(egui::epaint::RectShape::filled(dst, crf(round), tint).with_texture(tex.id(), uv)));
                         if lw > 0.0 {

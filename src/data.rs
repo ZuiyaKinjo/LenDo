@@ -470,6 +470,9 @@ pub struct Item {
     pub link: String,
     /// a YouTube address: this picture item is a video that plays on the board
     pub video: String,
+    /// the part of the picture shown, in picture coordinates 0 to 1: [left, top, right, bottom].
+    /// None fills the item and trims what does not fit.
+    pub crop: Option<[f32; 4]>,
     /// fields from newer versions of LenDo, kept as they are so syncing never strips them
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -593,6 +596,8 @@ pub struct Settings {
     pub lib_pane_w: f32,
     /// open Library previews in a big window in the middle instead of on the side
     pub lib_center: bool,
+    /// moving and resizing on boards and designs does not line things up
+    pub no_snap: bool,
 }
 
 /// A small always-on-top window that shows a storyboard, deck or board while you work elsewhere.
@@ -778,6 +783,7 @@ impl Default for Settings {
             refs: vec![],
             lib_pane_w: 400.0,
             lib_center: false,
+            no_snap: false,
         }
     }
 }
