@@ -156,7 +156,11 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn reveal(path: &str) {
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    } else {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    }
 }
 
 impl State {

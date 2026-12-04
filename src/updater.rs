@@ -3,7 +3,8 @@
 //! On start (and from Settings) LenDo asks GitHub for the latest release. If it is newer,
 //! the sidebar offers it. "Update" downloads the release's setup.exe, closes LenDo and
 //! runs the installer silently; the installer replaces the program and opens it again.
-//! Your data in %APPDATA%\LenDo is never touched by an update.
+//! On a Mac it downloads LenDo-macos.zip and swaps the app in place once LenDo has closed.
+//! Your data (%APPDATA%\LenDo, or ~/Library/Application Support/LenDo) is never touched.
 
 use eframe::egui;
 use std::io::{Read, Write};
@@ -35,6 +36,9 @@ impl Default for Updater {
         Self { state: Arc::new(Mutex::new(State::Idle)) }
     }
 }
+
+/// The release file for this computer.
+const ASSET: &str = if cfg!(target_os = "macos") { "-macos.zip" } else { "setup.exe" };
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(10)).user_agent("LenDo-updater").build()
@@ -80,7 +84,7 @@ impl Updater {
                         let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
                         let notes = v["body"].as_str().unwrap_or_default().to_string();
                         let asset = v["assets"].as_array().and_then(|a| {
-                            a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.to_lowercase().ends_with("setup.exe"))).and_then(|x| x["browser_download_url"].as_str().map(String::from))
+                            a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.to_lowercase().ends_with(ASSET))).and_then(|x| x["browser_download_url"].as_str().map(String::from))
                         });
                         match asset {
                             Some(url) if newer(&tag, VERSION) => State::Available { version: tag.trim_start_matches('v').to_string(), url, notes },
@@ -110,7 +114,7 @@ impl Updater {
                 let total: f32 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0.0);
                 let dir = std::env::temp_dir().join("LenDo-update");
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let path = dir.join(format!("LenDo-{version}-setup.exe"));
+                let path = dir.join(if cfg!(target_os = "macos") { format!("LenDo-{version}-macos.zip") } else { format!("LenDo-{version}-setup.exe") });
                 let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
                 let mut reader = resp.into_reader();
                 let mut buf = [0u8; 64 * 1024];
@@ -138,7 +142,33 @@ impl Updater {
     }
 
     /// Start the installer silently. The caller saves and closes LenDo right after.
+    #[cfg(not(target_os = "macos"))]
     pub fn launch_installer(path: &PathBuf) -> bool {
         std::process::Command::new(path).arg("/S").arg("/UPDATE").spawn().is_ok()
+    }
+
+    /// On a Mac: once LenDo has closed, unpack the new LenDo.app over this one and open it.
+    #[cfg(target_os = "macos")]
+    pub fn launch_installer(path: &PathBuf) -> bool {
+        // .../LenDo.app/Contents/MacOS/lendo
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let Some(app) = exe.ancestors().nth(3).filter(|p| p.extension().is_some_and(|e| e == "app")) else { return false };
+        let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+d=$(mktemp -d) || exit 1
+ditto -x -k "$2" "$d" || exit 1
+[ -d "$d/LenDo.app" ] || exit 1
+rm -rf "$3" && ditto "$d/LenDo.app" "$3"
+xattr -dr com.apple.quarantine "$3" 2>/dev/null
+rm -rf "$d"
+open "$3""#;
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("lendo-update")
+            .arg(std::process::id().to_string())
+            .arg(path)
+            .arg(app)
+            .spawn()
+            .is_ok()
     }
 }

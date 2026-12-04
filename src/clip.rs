@@ -19,6 +19,7 @@ pub enum Pasted {
 static LAST_SET: Mutex<Option<String>> = Mutex::new(None);
 static V_DOWN: AtomicBool = AtomicBool::new(false);
 
+#[cfg(windows)]
 fn key_down(vk: u16) -> (bool, bool) {
     // high bit: held now, low bit: pressed since the last call
     let s = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } as u16;
@@ -26,6 +27,7 @@ fn key_down(vk: u16) -> (bool, bool) {
 }
 
 /// True once per Ctrl+V press while the window has focus and no text field is being edited.
+#[cfg(windows)]
 pub fn paste_requested(ctx: &egui::Context) -> bool {
     let focused = ctx.input(|i| i.focused);
     let (v_held, v_tapped) = key_down(0x56); // V
@@ -35,6 +37,36 @@ pub fn paste_requested(ctx: &egui::Context) -> bool {
         return false;
     }
     ctrl && ((v_held && !was) || (v_tapped && !v_held))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_key(code: u16) -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    }
+    // 0: the combined state of this login session
+    unsafe { CGEventSourceKeyState(0, code) }
+}
+
+/// True once per Cmd+V (Ctrl+V elsewhere) press while the window has focus and no text field
+/// is being edited. egui only reports it when the clipboard holds text, so on a Mac the keys
+/// are also read from the system, for pasted pictures.
+#[cfg(not(windows))]
+pub fn paste_requested(ctx: &egui::Context) -> bool {
+    let (focused, from_egui) = ctx.input(|i| {
+        let ev = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)) || matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command));
+        (i.focused, ev)
+    });
+    #[cfg(target_os = "macos")]
+    let held = mac_key(9) && (mac_key(55) || mac_key(54)); // V with left or right Cmd
+    #[cfg(not(target_os = "macos"))]
+    let held = false;
+    let was = V_DOWN.swap(held, Ordering::Relaxed);
+    if !focused || ctx.wants_keyboard_input() {
+        return false;
+    }
+    from_egui || (held && !was)
 }
 
 /// True when Ctrl+C was pressed outside text fields.

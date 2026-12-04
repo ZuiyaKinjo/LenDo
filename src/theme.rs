@@ -107,21 +107,24 @@ pub fn cr(v: u8) -> CornerRadius {
 
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let dir = std::path::Path::new("C:\\Windows\\Fonts");
-    let mut load = |key: &str, file: &str| -> bool {
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => {
-                fonts.font_data.insert(key.into(), Arc::new(FontData::from_owned(bytes)));
-                true
+    // (file, face inside a .ttc): Windows names first, then the Mac's own fonts
+    let mut load = |key: &str, files: &[(&str, u32)]| -> bool {
+        for (file, index) in files {
+            let path = if file.starts_with('/') { std::path::PathBuf::from(file) } else { std::path::Path::new("C:\\Windows\\Fonts").join(file) };
+            if let Ok(bytes) = std::fs::read(path) {
+                let mut data = FontData::from_owned(bytes);
+                data.index = *index;
+                fonts.font_data.insert(key.into(), Arc::new(data));
+                return true;
             }
-            Err(_) => false,
         }
+        false
     };
-    let ui = load("ui", "segoeui.ttf");
-    let med = load("ui-medium", "seguisb.ttf") || load("ui-medium", "segoeuib.ttf");
-    let thai = load("thai", "LeelawUI.ttf");
-    let jp = load("jp", "YuGothM.ttc") || load("jp", "meiryo.ttc");
-    let mono_ok = load("mono", "CascadiaMono.ttf") || load("mono", "consola.ttf");
+    let ui = load("ui", &[("segoeui.ttf", 0), ("/System/Library/Fonts/HelveticaNeue.ttc", 0), ("/System/Library/Fonts/Helvetica.ttc", 0)]);
+    let med = load("ui-medium", &[("seguisb.ttf", 0), ("segoeuib.ttf", 0), ("/System/Library/Fonts/HelveticaNeue.ttc", 1), ("/System/Library/Fonts/Helvetica.ttc", 1)]);
+    let thai = load("thai", &[("LeelawUI.ttf", 0), ("/System/Library/Fonts/Thonburi.ttc", 0), ("/System/Library/Fonts/Supplemental/Thonburi.ttc", 0)]);
+    let jp = load("jp", &[("YuGothM.ttc", 0), ("meiryo.ttc", 0), ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 0), ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0)]);
+    let mono_ok = load("mono", &[("CascadiaMono.ttf", 0), ("consola.ttf", 0), ("/System/Library/Fonts/Menlo.ttc", 0)]);
 
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
 

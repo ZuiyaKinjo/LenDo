@@ -12,9 +12,14 @@ pub fn now_ts() -> i64 {
     Local::now().timestamp()
 }
 
+/// %APPDATA%\LenDo on Windows, ~/Library/Application Support/LenDo on a Mac.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("LenDo")
+    let base = if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    } else {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    };
+    base.unwrap_or_else(|| PathBuf::from(".")).join("LenDo")
 }
 pub fn data_file() -> PathBuf {
     data_dir().join("data.json")

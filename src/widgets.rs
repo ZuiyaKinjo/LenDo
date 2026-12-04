@@ -155,5 +155,5 @@ pub fn open_target(target: &str) {
     if t.is_empty() {
         return;
     }
-    let _ = std::process::Command::new("explorer").arg(t).spawn();
+    let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "explorer" }).arg(t).spawn();
 }
