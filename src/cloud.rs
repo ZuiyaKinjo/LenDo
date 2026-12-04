@@ -25,9 +25,24 @@ pub const DECK: &str = "deck";
 
 type Ents = BTreeMap<String, Value>;
 
+/// One shared connection pool: checking for changes reuses the open connection instead of
+/// setting up a new secure one every time.
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(60)).user_agent("LenDo").build()
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout(Duration::from_secs(60)).user_agent("LenDo").build()).clone()
 }
+
+/// How often to check for others' changes on the board or design that is open on screen.
+const OPEN_FOCUSED: Duration = Duration::from_secs(1);
+/// ...while LenDo is in the background, and while it is minimized.
+const OPEN_BACKGROUND: Duration = Duration::from_secs(2);
+const OPEN_MINIMIZED: Duration = Duration::from_secs(30);
+/// Shared boards and designs that are not open only check now and then, so the gallery stays
+/// roughly up to date without using the network all the time.
+const CLOSED: Duration = Duration::from_secs(300);
+/// What has been shared with me.
+const LIST_FOCUSED: Duration = Duration::from_secs(60);
+const LIST_BACKGROUND: Duration = Duration::from_secs(300);
 
 fn err_text(e: ureq::Error) -> String {
     match e {
@@ -376,9 +391,18 @@ impl Cloud {
         }
         let Some(req) = Req::of(account) else { return };
         let req = std::sync::Arc::new(req);
+        let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
+        let open_pace = if minimized {
+            OPEN_MINIMIZED
+        } else if focused {
+            OPEN_FOCUSED
+        } else {
+            OPEN_BACKGROUND
+        };
 
-        // what has been shared with me, every 15 seconds
-        if !self.listing && self.last_list.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
+        // what has been shared with me
+        let list_pace = if focused && !minimized { LIST_FOCUSED } else { LIST_BACKGROUND };
+        if !self.listing && self.last_list.is_none_or(|t| t.elapsed() > list_pace) {
             self.listing = true;
             self.last_list = Some(Instant::now());
             let r = req.clone();
@@ -417,15 +441,20 @@ impl Cloud {
                 work.push((c.doc.clone(), DECK, d.id));
             }
         }
+        let mut any_open = false;
         for (doc, kind, local) in work {
-            self.sync_one(ctx, db, &req, &doc, kind, local);
+            // the one on screen keeps up live; the rest only check now and then
+            let open = crate::live::is_open(&doc);
+            any_open |= open;
+            self.sync_one(ctx, db, &req, &doc, kind, local, if open { open_pace } else { CLOSED });
         }
-        if !self.docs.is_empty() {
+        if any_open {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
     }
 
-    fn sync_one(&mut self, ctx: &egui::Context, db: &mut Db, req: &std::sync::Arc<Req>, doc: &str, kind: &'static str, local: u64) {
+    #[allow(clippy::too_many_arguments)]
+    fn sync_one(&mut self, ctx: &egui::Context, db: &mut Db, req: &std::sync::Arc<Req>, doc: &str, kind: &'static str, local: u64, pace: Duration) {
         let (ents, role) = match kind {
             BOARD => match db.boards.iter().find(|b| b.id == local) {
                 Some(b) => (board_ents(b), b.cloud.as_ref().map(|c| c.role.clone()).unwrap_or_default()),
@@ -573,8 +602,7 @@ impl Cloud {
         }
 
         // pull what others changed
-        let interval = if st.cursor.is_none() { Duration::ZERO } else { Duration::from_millis(1000) };
-        if !st.pulling && st.last_pull.is_none_or(|t| t.elapsed() > interval) {
+        if !st.pulling && st.last_pull.is_none_or(|t| t.elapsed() > pace) {
             st.pulling = true;
             st.last_pull = Some(Instant::now());
             let since = st.cursor.as_deref().map(back_off);

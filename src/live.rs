@@ -105,6 +105,11 @@ pub fn here(doc: &str, pos: Option<(f32, f32)>, slide: i64, sel: &[u64]) {
     }
 }
 
+/// This document is open on screen right now.
+pub fn is_open(doc: &str) -> bool {
+    live().lock().is_ok_and(|map| map.get(doc).is_some_and(|l| l.touched.elapsed() < Duration::from_secs(3)))
+}
+
 /// Everyone else seen on this document in the last 10 seconds.
 pub fn peers(doc: &str) -> Vec<Peer> {
     let Ok(map) = live().lock() else { return vec![] };
